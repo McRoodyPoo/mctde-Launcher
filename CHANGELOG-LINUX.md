@@ -1,5 +1,10 @@
 # mctde-Launcher for Linux Changelog
 
+## v0.7.2
+
+- Starting DARKSOULS.exe directly, such as with Steam's Play button, now opens this launcher instead of the Windows one inside Proton. The Windows launcher hands over when it finds itself on Linux, so update `mctde_launcher.exe` too if you keep one in the folder.
+- PLAY no longer carries Wine's own settings into the game when the launcher was opened from inside Wine or Proton.
+
 ## v0.7.1
 
 - Settings → Vulkan no longer comes up blank: the greyed toggle and dxvk.conf rows now show.

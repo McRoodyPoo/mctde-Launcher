@@ -1,5 +1,9 @@
 # mctde-Launcher Changelog
 
+## v0.7.2
+
+- On Linux, the Windows launcher now opens the native Linux launcher beside it instead of itself. Starting DARKSOULS.exe directly (Steam's Play button, for one) used to end in the Windows launcher running inside Proton.
+
 ## v0.7.1
 
 - No Windows changes: this release fixes the Linux launcher's Vulkan tab (one shared version).

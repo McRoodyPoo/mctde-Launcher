@@ -65,6 +65,11 @@ game** is on (Settings > mctde, the default), double-clicking `DARKSOULS.exe` in
 per-user and reversible: `./mctde-launcher integrate off` (or untick that setting) puts the old
 handler back.
 
+Starting the game any other way (Steam's Play button, a script) goes through Proton, where
+mctde-Link sends you to `mctde_launcher.exe` if that file is in the folder. From 0.7.2 that Windows
+launcher opens `mctde-launcher` instead of itself when it runs on Linux. To get the Windows
+launcher inside Proton anyway, start it with `MCTDE_NO_NATIVE_LAUNCHER=1` set.
+
 ## Auto-Play
 
 With **Auto-Play** on, the launcher counts down from 5 when it opens and then starts the game by

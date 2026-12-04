@@ -56,6 +56,12 @@ static std::vector<std::string> BuildEnv(const steam::Env& env, const std::strin
         if (k == "SteamAppId" || k == "SteamGameId" || k == "STEAM_COMPAT_APP_ID" ||
             k == "STEAM_COMPAT_DATA_PATH" || k == "STEAM_COMPAT_CLIENT_INSTALL_PATH" ||
             k == "STEAM_COMPAT_INSTALL_PATH" || k == "MCTDE_VIA_LAUNCHER") continue;
+        // Wine's own bookkeeping, inherited when the Windows launcher handed over to us from
+        // inside Wine / Proton: it would point the Proton run at that other Wine.
+        if (k == "WINELOADER" || k == "WINEDLLPATH" || k == "WINESERVER" || k == "WINEPREFIX" ||
+            k == "WINEDATADIR" || k == "WINEHOMEDIR" || k == "WINEBUILDDIR" || k == "WINECONFIGDIR" ||
+            k == "WINEUSERNAME" || k == "WINELOADERNOEXEC" || k == "WINEPRELOADRESERVE" ||
+            k.rfind("WINEDLLDIR", 0) == 0) continue;
         out.push_back(kv);
     }
     out.push_back("STEAM_COMPAT_CLIENT_INSTALL_PATH=" + env.root);

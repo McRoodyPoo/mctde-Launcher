@@ -46,7 +46,7 @@
 
 // This launcher's own version, shared with the Linux launcher (linux/version.h). Bump both on each
 // launcher release and keep latest.txt's mctde-launcher= line in sync, or self-update can loop.
-static const char* LAUNCHER_VERSION = "0.7.1";   // == core/install.cpp == linux/version.h
+static const char* LAUNCHER_VERSION = "0.7.2";   // == core/install.cpp == linux/version.h
 
 // Bump this whenever a release must force-reset mctde-link.ini to the documented defaults (e.g. a
 // changed default like Hide Soul Counter now on). On launch, if the ini's [Launcher] ConfigVersion
@@ -232,6 +232,121 @@ static bool FileExists(const std::wstring& p) {
 static bool RunningUnderWine() {
     HMODULE nt = GetModuleHandleW(L"ntdll.dll");
     return nt && GetProcAddress(nt, "wine_get_version") != nullptr;
+}
+
+// Quote one argument for a Windows command line (CommandLineToArgvW rules; Wine splits the same way
+// when it builds a Unix argv).
+static std::wstring QuoteArg(const std::wstring& a) {
+    std::wstring out = L"\"";
+    size_t bs = 0;
+    for (wchar_t c : a) {
+        if (c == L'\\') { ++bs; out += c; continue; }
+        if (c == L'"') { out.append(bs + 1, L'\\'); }
+        bs = 0;
+        out += c;
+    }
+    out.append(bs, L'\\');
+    return out + L"\"";
+}
+
+// Linux: when this Windows launcher is started under Wine / Proton and the native Linux launcher
+// (mctde-launcher) sits beside it, open that one instead and return true (the caller then exits).
+// This is what a direct DARKSOULS.exe start ends in on Linux -- Steam's Play button, a file manager
+// or a script runs the game, mctde-Link's launcher guard bounces it to mctde_launcher.exe, and
+// without this hand-off the player got the Windows launcher inside Proton instead of the Linux one.
+//
+// Wine starts a Unix program when CreateProcess is pointed at one, so a small sh script does the
+// work and reports on its stdout:
+//   - it first tries the native launcher right here (plain Wine, Proton without a container);
+//   - inside Proton's Steam Linux Runtime container the host's Qt isn't visible and that fails, so
+//     it asks the Steam client to run the launcher outside the container
+//     (steam-runtime-launch-client --alongside-steam).
+// Each route is probed with `mctde-launcher --help` before it's used, and the script prints "ok"
+// only once a probe passed. Anything else -- no sh, no native launcher, no working route, no answer
+// in time -- returns false and the Windows launcher opens as before. MCTDE_NO_NATIVE_LAUNCHER=1
+// skips the hand-off.
+static bool HandOffToNativeLauncher() {
+    if (!RunningUnderWine()) return false;
+    if (GetEnvironmentVariableW(L"MCTDE_NO_NATIVE_LAUNCHER", nullptr, 0) > 0) return false;
+    if (!FileExists(PathIn(L"mctde-launcher"))) return false;
+
+    HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+    typedef char*    (__cdecl *ToUnixFn)(const wchar_t*);
+    typedef wchar_t* (__cdecl *ToDosFn)(const char*);
+    ToUnixFn toUnix = k32 ? (ToUnixFn)GetProcAddress(k32, "wine_get_unix_file_name") : nullptr;
+    ToDosFn  toDos  = k32 ? (ToDosFn)GetProcAddress(k32, "wine_get_dos_file_name") : nullptr;
+    if (!toUnix || !toDos) return false;
+
+    // The DATA folder as a Unix path, without the trailing separator.
+    std::wstring dirW = g_dir;
+    while (dirW.size() > 3 && (dirW.back() == L'\\' || dirW.back() == L'/')) dirW.pop_back();
+    char* ud = toUnix(dirW.c_str());
+    if (!ud) return false;
+    wchar_t unixDir[2048] = {0};
+    int n = MultiByteToWideChar(CP_UTF8, 0, ud, -1, unixDir, 2048);
+    HeapFree(GetProcessHeap(), 0, ud);
+    if (n <= 0 || unixDir[0] != L'/') return false;
+
+    wchar_t* shDos = toDos("/bin/sh");
+    if (!shDos) return false;
+    std::wstring sh = shDos;
+    HeapFree(GetProcessHeap(), 0, shDos);
+
+    // $1 = the DATA folder. The WINE* variables are this Wine's own bookkeeping; they must not
+    // follow the launcher into the Proton run it starts on PLAY.
+    static const wchar_t* script =
+        L"d=$1; l=\"$d/mctde-launcher\"\n"
+        L"[ -x \"$l\" ] || { echo fail; exit 0; }\n"
+        L"if \"$l\" --help >/dev/null 2>&1; then\n"
+        L"  echo ok\n"
+        L"  unset WINELOADER WINEDLLPATH WINESERVER WINEPREFIX WINEDATADIR WINEHOMEDIR WINEBUILDDIR"
+        L" WINECONFIGDIR WINEUSERNAME WINEDLLDIR0 WINEDLLDIR1 WINELOADERNOEXEC WINEPRELOADRESERVE\n"
+        L"  cd \"$d\" && exec \"$l\" --dir \"$d\" >/dev/null 2>&1\n"
+        L"fi\n"
+        L"for c in steam-runtime-launch-client"
+        L" /usr/lib/pressure-vessel/from-host/bin/steam-runtime-launch-client"
+        L" /run/pressure-vessel/pv-from-host/bin/steam-runtime-launch-client; do\n"
+        L"  command -v \"$c\" >/dev/null 2>&1 || continue\n"
+        L"  \"$c\" --alongside-steam -- \"$l\" --help >/dev/null 2>&1 || continue\n"
+        L"  echo ok\n"
+        L"  exec \"$c\" --alongside-steam --directory=\"$d\" -- \"$l\" --dir \"$d\" >/dev/null 2>&1\n"
+        L"done\n"
+        L"echo fail\n";
+
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), nullptr, TRUE };
+    HANDLE rd = nullptr, wr = nullptr;
+    if (!CreatePipe(&rd, &wr, &sa, 0)) return false;
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+
+    std::wstring cmd = QuoteArg(sh) + L" -c " + QuoteArg(script) + L" sh " + QuoteArg(unixDir);
+    std::vector<wchar_t> cb(cmd.begin(), cmd.end()); cb.push_back(0);
+    STARTUPINFOW si = { sizeof(si) };
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = wr;
+    PROCESS_INFORMATION pi = {0};
+    BOOL started = CreateProcessW(sh.c_str(), cb.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi);
+    CloseHandle(wr);
+    if (!started) { CloseHandle(rd); return false; }
+    // Wine returns no handles for a Unix child; close whatever came back.
+    if (pi.hThread) CloseHandle(pi.hThread);
+    if (pi.hProcess) CloseHandle(pi.hProcess);
+
+    // Wait for the script's verdict: "ok" (the native launcher is opening) or "fail". The probes
+    // take well under a second; the limit only covers a route that hangs.
+    std::string got;
+    bool ok = false;
+    for (int i = 0; i < 100 && !ok; ++i) {             // up to ~10 s
+        DWORD avail = 0;
+        if (!PeekNamedPipe(rd, nullptr, 0, nullptr, &avail, nullptr)) break;   // script ended, no verdict
+        if (avail == 0) { Sleep(100); continue; }
+        char buf[64]; DWORD r = 0;
+        if (!ReadFile(rd, buf, sizeof(buf), &r, nullptr) || r == 0) break;
+        got.append(buf, r);
+        if (got.find("ok") != std::string::npos) ok = true;
+        else if (got.find("fail") != std::string::npos) break;
+    }
+    CloseHandle(rd);
+    return ok;
 }
 
 // The bundled DXVK d3d9 the installer drops next to the launcher, and whether
@@ -4893,6 +5008,9 @@ static LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     g_inst = hInst;
     g_dir = ModuleDir();
+
+    // Linux (Wine / Proton): the native launcher beside us takes over when there is one.
+    if (!wcsstr(GetCommandLineW(), L"--genfont") && HandOffToNativeLauncher()) return 0;
 
     // Regenerate a full, documented mctde-link.ini if it's missing, BEFORE anything reads or
     // writes a key (a key-at-a-time write would otherwise leave a bare-bones file).
