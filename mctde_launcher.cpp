@@ -313,39 +313,44 @@ static bool HandOffToNativeLauncher() {
         L"done\n"
         L"echo fail\n";
 
+    // The verdict comes back through a temp file used as the script's stdout. (Not a pipe: Wine
+    // can't hand one of its pipes to a Unix child, only a real file.)
+    wchar_t tmpDir[MAX_PATH] = { 0 }, tmpFile[MAX_PATH] = { 0 };
+    if (!GetTempPathW(MAX_PATH, tmpDir) || !GetTempFileNameW(tmpDir, L"mct", 0, tmpFile)) return false;
     SECURITY_ATTRIBUTES sa = { sizeof(sa), nullptr, TRUE };
-    HANDLE rd = nullptr, wr = nullptr;
-    if (!CreatePipe(&rd, &wr, &sa, 0)) return false;
-    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    HANDLE wr = CreateFileW(tmpFile, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+    if (wr == INVALID_HANDLE_VALUE) { DeleteFileW(tmpFile); return false; }
 
     std::wstring cmd = QuoteArg(sh) + L" -c " + QuoteArg(script) + L" sh " + QuoteArg(unixDir);
     std::vector<wchar_t> cb(cmd.begin(), cmd.end()); cb.push_back(0);
     STARTUPINFOW si = { sizeof(si) };
     si.dwFlags = STARTF_USESTDHANDLES;
     si.hStdOutput = wr;
-    PROCESS_INFORMATION pi = {0};
+    PROCESS_INFORMATION pi = { 0 };
     BOOL started = CreateProcessW(sh.c_str(), cb.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi);
     CloseHandle(wr);
-    if (!started) { CloseHandle(rd); return false; }
+    if (!started) { DeleteFileW(tmpFile); return false; }
     // Wine returns no handles for a Unix child; close whatever came back.
     if (pi.hThread) CloseHandle(pi.hThread);
     if (pi.hProcess) CloseHandle(pi.hProcess);
 
-    // Wait for the script's verdict: "ok" (the native launcher is opening) or "fail". The probes
-    // take well under a second; the limit only covers a route that hangs.
-    std::string got;
+    // Wait for the script's verdict: "ok" (the launcher is opening) or "fail". The probes take
+    // well under a second; the limit only covers a route that hangs.
     bool ok = false;
-    for (int i = 0; i < 100 && !ok; ++i) {             // up to ~10 s
-        DWORD avail = 0;
-        if (!PeekNamedPipe(rd, nullptr, 0, nullptr, &avail, nullptr)) break;   // script ended, no verdict
-        if (avail == 0) { Sleep(100); continue; }
-        char buf[64]; DWORD r = 0;
-        if (!ReadFile(rd, buf, sizeof(buf), &r, nullptr) || r == 0) break;
-        got.append(buf, r);
-        if (got.find("ok") != std::string::npos) ok = true;
-        else if (got.find("fail") != std::string::npos) break;
+    for (int i = 0; i < 100; ++i)                         // up to ~10 s
+    {
+        Sleep(100);
+        HANDLE rd = CreateFileW(tmpFile, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                nullptr, OPEN_EXISTING, 0, nullptr);
+        if (rd == INVALID_HANDLE_VALUE) continue;
+        char buf[64] = { 0 }; DWORD r = 0;
+        ReadFile(rd, buf, sizeof(buf) - 1, &r, nullptr);
+        CloseHandle(rd);
+        if (strstr(buf, "ok")) { ok = true; break; }
+        if (strstr(buf, "fail")) break;
     }
-    CloseHandle(rd);
+    DeleteFileW(tmpFile);
     return ok;
 }
 
