@@ -2,7 +2,7 @@
 
 ## v0.7.2
 
-- On Linux, the Windows launcher now opens the native Linux launcher beside it instead of itself. Starting DARKSOULS.exe directly (Steam's Play button, for one) used to end in the Windows launcher running inside Proton.
+- On Linux, the Windows launcher now opens the native Linux launcher beside it instead of itself. mctde-Link 0.4.10 already sends a direct DARKSOULS.exe start to the Linux launcher; this covers an older mctde-Link or opening `mctde_launcher.exe` by hand.
 
 ## v0.7.1
 

@@ -2,7 +2,7 @@
 
 ## v0.7.2
 
-- Starting DARKSOULS.exe directly, such as with Steam's Play button, now opens this launcher instead of the Windows one inside Proton. The Windows launcher hands over when it finds itself on Linux, so update `mctde_launcher.exe` too if you keep one in the folder.
+- Starting DARKSOULS.exe directly, such as with Steam's Play button, now opens this launcher instead of the Windows one inside Proton. Needs mctde-Link 0.4.10, which Auto-Update installs. No Windows launcher is needed; if `mctde_launcher.exe` is in the folder anyway, its 0.7.2 build also hands over to this one.
 - PLAY no longer carries Wine's own settings into the game when the launcher was opened from inside Wine or Proton.
 
 ## v0.7.1
