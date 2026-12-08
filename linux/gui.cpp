@@ -11,6 +11,7 @@
 #include "gamepad.h"
 #include "kwin_behind.h"
 #include "launch.h"
+#include "report.h"
 #include "pe_version.h"
 #include "settings.h"
 #include "theme.h"
@@ -58,6 +59,10 @@
 namespace {
 
 using namespace ui;
+
+// How long PLAY watches the game before the launcher quits. Long enough to see a game that dies on
+// startup even on a first run, when Proton sets up its prefix before the game appears.
+constexpr int PLAY_WATCH_SEC = 45;
 
 // Run fn on a worker thread, then done(result) back on the GUI thread (if the window still exists).
 template <class R>
@@ -431,16 +436,51 @@ private:
         }
         SetStatus(steam::ClientRunning() ? "Starting Dark Souls..." : "Starting Steam...");
         RunAsync<launch::Result>(this,
-            [this] { return launch::PlayGame(env_, inst_, 15); },
+            [this] { return launch::PlayGame(env_, inst_, PLAY_WATCH_SEC); },
             [this](launch::Result r) {
+                const bool failed = !r.started || (r.exitedEarly && r.exitCode != 0);
+                // Gone again within the watch window without an error code: the player may have
+                // quit, but a game that dies on startup can look the same, so say so and offer the report.
+                const bool closedAtOnce = !failed && r.exitedEarly;
                 // Quit outright: the window is already hidden, and Qt's quit-on-last-window-closed only
                 // fires when a VISIBLE window closes -- close() here left the process running forever.
-                if (r.started && !(r.exitedEarly && r.exitCode != 0)) { busy_ = false; QCoreApplication::quit(); return; }
+                if (!failed && !closedAtOnce) { busy_ = false; QCoreApplication::quit(); return; }
                 show(); raise(); activateWindow();
                 SetBusy(false);
                 play_->setText("PLAY");
-                SetStatus("Launch failed", true);
-                QMessageBox::critical(this, "mctde Launcher", QString::fromStdString(r.error));
+                SetStatus(failed ? "Launch failed" : "Dark Souls closed", failed);
+                OfferReport(failed ? QString::fromStdString(r.error)
+                                   : QString("Dark Souls closed %1 seconds after starting.").arg(r.ranSec),
+                            failed);
+            });
+    }
+
+    // The game didn't stay up. Show why (as far as the launcher knows) and offer to record a launch
+    // into one file the player can send, instead of walking them through logs and commands.
+    void OfferReport(const QString& what, bool failed) {
+        QMessageBox box(failed ? QMessageBox::Critical : QMessageBox::Information, "mctde Launcher",
+                        what + "\n\nIf the game won't start, Create report runs it once more with logging "
+                               "on and saves everything into one file you can send to the mctde developers.",
+                        QMessageBox::NoButton, this);
+        QPushButton* create = box.addButton("Create report", QMessageBox::ActionRole);
+        box.addButton(QMessageBox::Ok);
+        box.exec();
+        if (box.clickedButton() != create) return;
+        SetBusy(true);
+        SetStatus("Recording a launch...");
+        RunAsync<std::string>(this,
+            [this] { return report::LaunchAndWrite(inst_, 90); },
+            [this](std::string path) {
+                SetBusy(false);
+                SetStatus("");
+                if (path.empty()) {
+                    QMessageBox::warning(this, "mctde Launcher", "The report couldn't be written into the game folder.");
+                    return;
+                }
+                QMessageBox::information(this, "mctde Launcher",
+                    QString("Report saved:\n%1\n\nSend that file to the mctde developers. The folder opens now.")
+                        .arg(QString::fromStdString(path)));
+                QDesktopServices::openUrl(QUrl::fromLocalFile(QString::fromStdString(inst_.Dir())));
             });
     }
 

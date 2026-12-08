@@ -3,6 +3,7 @@
 ## v0.7.2
 
 - PLAY and DSCM work when PTDE isn't in your Steam library. Before, both quit at once with "closed right after starting (exit code 1)" unless Steam had already made a Proton prefix for PTDE.
+- If the game closes right after PLAY, the launcher comes back and offers **Create report**. It runs the game once more with logging on and saves one file, `mctde-launcher-report.txt`, to send when asking for help. `mctde-launcher report` does the same from a terminal.
 - The launcher window opens on Pop!_OS, Ubuntu 22.04 / 24.04, Linux Mint and Debian 12 again. It was built against a newer Qt than those ship, and quit with "symbol lookup error ... version Qt_6" or didn't start at all.
 - Error and warning popups are readable when Dark Mode doesn't match your desktop's theme. With Dark Mode on and a light desktop, their text was light grey on a light popup.
 

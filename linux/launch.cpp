@@ -49,7 +49,7 @@ static std::string StripSlash(std::string d) {
 // them, and steam_api prefers SteamAppId over steam_appid.txt -- with 211420 here Steam reported
 // "Dark Souls: Prepare to Die Edition" for the game and for DSCM (same env) instead of Spacewar.
 // STEAM_COMPAT_APP_ID stays 211420: it only selects Proton's per-app compat config for PTDE's prefix.
-static std::vector<std::string> BuildEnv(const steam::Env& env, const std::string& gameDir) {
+static std::vector<std::string> BuildEnv(const steam::Env& env, const std::string& gameDir, bool diagnose = false) {
     std::vector<std::string> out;
     for (char** e = environ; *e; ++e) {
         std::string kv = *e;
@@ -57,7 +57,12 @@ static std::vector<std::string> BuildEnv(const steam::Env& env, const std::strin
         if (k == "SteamAppId" || k == "SteamGameId" || k == "STEAM_COMPAT_APP_ID" ||
             k == "STEAM_COMPAT_DATA_PATH" || k == "STEAM_COMPAT_CLIENT_INSTALL_PATH" ||
             k == "STEAM_COMPAT_INSTALL_PATH" || k == "MCTDE_VIA_LAUNCHER") continue;
+        if (diagnose && (k == "PROTON_LOG" || k == "PROTON_LOG_DIR")) continue;
         out.push_back(kv);
+    }
+    if (diagnose) {   // Proton writes <PROTON_LOG_DIR>/steam-<SteamGameId>.log
+        out.push_back("PROTON_LOG=1");
+        out.push_back("PROTON_LOG_DIR=" + gameDir);
     }
     out.push_back("STEAM_COMPAT_CLIENT_INSTALL_PATH=" + env.root);
     out.push_back("STEAM_COMPAT_DATA_PATH=" + env.compatData);
@@ -100,6 +105,7 @@ static Result Spawn(const std::vector<std::string>& argv, const std::vector<std:
                     const std::string& cwd, const std::string& logPath) {
     Result r;
     r.logPath = logPath;
+    for (const auto& a : argv) r.command += (r.command.empty() ? "" : " ") + a;
     std::vector<char*> av, ev;
     for (const auto& s : argv) av.push_back(const_cast<char*>(s.c_str()));
     av.push_back(nullptr);
@@ -129,6 +135,7 @@ static void Watch(Result& r, int sec) {
     for (int i = 0; i < sec * 4; ++i) {
         int st = 0;
         pid_t w = waitpid(r.pid, &st, WNOHANG);
+        r.ranSec = i / 4;
         if (w == r.pid) {
             r.exitedEarly = true;
             r.exitCode = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
@@ -136,6 +143,7 @@ static void Watch(Result& r, int sec) {
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(250));
     }
+    r.ranSec = sec;
 }
 
 int WaitForExit(pid_t pid) {
@@ -144,7 +152,7 @@ int WaitForExit(pid_t pid) {
     return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
 }
 
-Result PlayGame(const steam::Env& env, const mctde::Install& inst, int watchSec) {
+Result PlayGame(const steam::Env& env, const mctde::Install& inst, int watchSec, bool diagnose) {
     Result r;
     const std::string dir = StripSlash(inst.Dir());
     std::string exe = FindInDir(dir, "DARKSOULS.exe");
@@ -162,7 +170,8 @@ Result PlayGame(const steam::Env& env, const mctde::Install& inst, int watchSec)
     // waitforexitandrun waits for anything else in the prefix to shut down first -- which would
     // hold the game back for as long as DSCM is open. Plain `run` when DSCM shares the prefix.
     const char* verb = FindRunningDscm().empty() ? "waitforexitandrun" : "run";
-    r = Spawn(BuildArgv(env, verb, exe), BuildEnv(env, dir), dir, dir + "/mctde_launcher_proton.log");
+    if (diagnose) unlink((dir + "/" + PROTON_DEBUG_LOG).c_str());   // Proton appends; keep only this run
+    r = Spawn(BuildArgv(env, verb, exe), BuildEnv(env, dir, diagnose), dir, dir + "/mctde_launcher_proton.log");
     if (!r.started) return r;
     Watch(r, watchSec);
     if (r.exitedEarly && r.exitCode != 0) {

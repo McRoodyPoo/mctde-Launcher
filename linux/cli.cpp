@@ -6,6 +6,7 @@
 #include "exe_opener.h"
 #include "../core/install.h"
 #include "launch.h"
+#include "report.h"
 #include "steam.h"
 #include "update.h"
 #include "version.h"
@@ -37,6 +38,8 @@ static void Usage() {
         "  status                 show the install's settings and the Steam/Proton setup PLAY will use\n"
         "  set <option> on|off    phantom, dsfix, practice, autoupdate, autoplay, dscm, dark\n"
         "  caches                 bake the overlay font/icon/gauge caches now\n"
+        "  report                 run the game once with logging on and write mctde-launcher-report.txt,\n"
+        "                         one file to send when the game won't start\n"
         "  update [--check]       update this launcher and mctde-Link now (--check: only report)\n"
         "  integrate on|off       make double-clicking DARKSOULS.exe open this launcher (on by\n"
         "                         default while [Launcher] RequireLauncher=1); no value: status\n"
@@ -47,32 +50,54 @@ static void Usage() {
 
 static const char* OnOff(bool b) { return b ? "on" : "off"; }
 
-static int CmdStatus(const mctde::Install& inst) {
-    printf("Launcher:  %s (Linux preview)\n", MCTDE_LINUX_VERSION);
-    printf("Install:   %s\n", inst.Dir().c_str());
-    printf("  Increased Phantom Limit  %s\n", OnOff(inst.PhantomEnabled()));
-    printf("  DSFix                    %s\n", inst.DsfixInstalled() ? OnOff(inst.DsfixEnabled()) : "not installed");
-    printf("  Practice Tool            %s\n", inst.PracticeInstalled() ? OnOff(inst.PracticeEnabled()) : "not installed");
-    printf("  Auto-Update              %s\n", OnOff(inst.AutoUpdate()));
-    printf("  Auto-Play                %s\n", OnOff(inst.AutoPlay()));
-    printf("  Auto-Launch DSCM         %s\n", OnOff(inst.AutoLaunchDscm()));
-    printf("  Dark mode                %s\n", OnOff(inst.DarkMode()));
+std::string StatusText(const mctde::Install& inst, bool* okOut) {
+    std::string out;
+    auto row = [&out](const char* label, const std::string& value) {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "  %-25s", label);
+        out += buf + value + "\n";
+    };
+    out += std::string("Launcher:  ") + MCTDE_LINUX_VERSION + " (Linux preview)\n";
+    out += "Install:   " + inst.Dir() + "\n";
+    row("Increased Phantom Limit", OnOff(inst.PhantomEnabled()));
+    row("DSFix", inst.DsfixInstalled() ? OnOff(inst.DsfixEnabled()) : "not installed");
+    row("Practice Tool", inst.PracticeInstalled() ? OnOff(inst.PracticeEnabled()) : "not installed");
+    row("Auto-Update", OnOff(inst.AutoUpdate()));
+    row("Auto-Play", OnOff(inst.AutoPlay()));
+    row("Auto-Launch DSCM", OnOff(inst.AutoLaunchDscm()));
+    row("Dark mode", OnOff(inst.DarkMode()));
 
     steam::Env env; std::string err;
     bool ok = steam::Discover(env, err);
     int pid = 0;
-    printf("\nSteam:     %s\n", env.root.empty() ? "(not found)" : env.root.c_str());
-    printf("  client running           %s\n", steam::ClientRunning(&pid) ? ("yes, pid " + std::to_string(pid)).c_str() : "no (PLAY will start it)");
-    printf("  PTDE prefix              %s\n", env.compatData.c_str());
-    printf("  Proton                   %s%s\n", env.protonDir.c_str(),
-           env.protonName.empty() ? "" : (" (Steam setting: " + env.protonName + ")").c_str());
-    printf("  runtime                  %s\n", env.runtimeEntry.empty() ? "(none required)" : env.runtimeEntry.c_str());
+    out += "\nSteam:     " + (env.root.empty() ? std::string("(not found)") : env.root) + "\n";
+    row("client running", steam::ClientRunning(&pid) ? "yes, pid " + std::to_string(pid) : "no (PLAY will start it)");
+    row("PTDE prefix", env.compatData);
+    row("Proton", env.protonDir + (env.protonName.empty() ? "" : " (Steam setting: " + env.protonName + ")"));
+    row("runtime", env.runtimeEntry.empty() ? "(none required)" : env.runtimeEntry);
     if (ok) {
         std::string dscm = launch::DscmLaunchPath(env, inst);
-        printf("  DSCM                     %s\n", dscm.empty() ? "(not found yet -- start it once, or put DSCM.exe here)" : dscm.c_str());
+        row("DSCM", dscm.empty() ? "(not found yet -- start it once, or put DSCM.exe here)" : dscm);
     }
-    for (const std::string& n : env.notes) printf("  note: %s\n", n.c_str());
-    if (!ok) { printf("\nPLAY can't run yet: %s\n", err.c_str()); return 1; }
+    for (const std::string& n : env.notes) out += "  note: " + n + "\n";
+    if (!ok) out += "\nPLAY can't run yet: " + err + "\n";
+    if (okOut) *okOut = ok;
+    return out;
+}
+
+static int CmdStatus(const mctde::Install& inst) {
+    bool ok = false;
+    fputs(StatusText(inst, &ok).c_str(), stdout);
+    return ok ? 0 : 1;
+}
+
+// Start the game once with logging on and write everything a developer needs into one file.
+static int CmdReport(const mctde::Install& inst) {
+    printf("Starting Dark Souls once with logging on. This takes up to 90 seconds...\n");
+    fflush(stdout);
+    std::string path = report::LaunchAndWrite(inst, 90);
+    if (path.empty()) { fprintf(stderr, "mctde-launcher: couldn't write the report into %s\n", inst.Dir().c_str()); return 1; }
+    printf("Report written. Send this file to the mctde developers:\n%s\n", path.c_str());
     return 0;
 }
 
@@ -177,6 +202,7 @@ int RunCli(int argc, char** argv) {
     std::string cmd = argv[i];
     if (cmd == "status") return CmdStatus(inst);
     if (cmd == "play")   return CmdPlay(inst, i + 1 < argc && !strcmp(argv[i + 1], "--wait"));
+    if (cmd == "report") return CmdReport(inst);
     if (cmd == "dscm")   return CmdDscm(inst);
     if (cmd == "caches") { inst.GenerateOverlayCaches(); printf("Overlay caches up to date in %s\n", inst.ChainloadDir().c_str()); return 0; }
     if (cmd == "update") return CmdUpdate(inst, i + 1 < argc && !strcmp(argv[i + 1], "--check"));

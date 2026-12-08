@@ -98,6 +98,7 @@ play [--wait]           start the game (and DSCM first, if Auto-Launch DSCM is o
 dscm                    start DSCM
 set <option> on|off     phantom, dsfix, practice, autoupdate, autoplay, dscm, dark
 caches                  bake the overlay font/icon/gauge caches
+report                  run the game once with logging on and write mctde-launcher-report.txt
 update [--check]        update the launcher and mctde-Link now (--check: only report)
 ```
 
@@ -105,6 +106,10 @@ Add `--dir <DATA folder>` before the command to point at a different install.
 
 ## If something goes wrong
 
+- **The game closes right after PLAY**: the launcher comes back and offers **Create report**. That
+  runs the game once more with Proton's logging on and saves `mctde-launcher-report.txt` in the
+  DATA folder: your setup, the game folder's files and every log, with your home folder written
+  as `~`. Send that one file when asking for help. `./mctde-launcher report` does the same.
 - **"Dark Souls closed right after starting"**: Proton's output is in
   `mctde_launcher_proton.log` in the DATA folder. If DSFix is on, also check `DSfix.log`. For
   mctde-Link's own log, set `EnableLogging=1` under `[Settings]` in `mctde-link.ini`.

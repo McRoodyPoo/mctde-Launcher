@@ -13,7 +13,7 @@ mkdir -p bin build
 "$CXX" -std=c++17 -O2 -Wall -Wextra -Wno-misleading-indentation -I. \
     core/install.cpp core/caches.cpp core/platform_posix.cpp \
     linux/cli_main.cpp linux/cli.cpp linux/steam.cpp linux/launch.cpp linux/vdf.cpp \
-    linux/pe_version.cpp linux/update.cpp linux/sha256.cpp linux/exe_opener.cpp \
+    linux/pe_version.cpp linux/update.cpp linux/sha256.cpp linux/exe_opener.cpp linux/report.cpp \
     -o bin/mctde-launcher-cli
 echo "Built: bin/mctde-launcher-cli"
 
