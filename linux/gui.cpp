@@ -235,13 +235,19 @@ private:
         Theme t = ThemeFor(dark_);
         auto hex = [](const QColor& c) { return c.name(); };
         // Toggles and buttons paint themselves (Toggle / RoundButton); this covers labels and menus.
+        // Number the placeholders 1..N with no gaps: multi-argument arg() hands out its arguments to
+        // the placeholders in ascending order, so a skipped number shifts every later colour by one.
+        // Message boxes are children of this window and take the label colour, so they get the
+        // theme's background as well; on a desktop of the other brightness (dark mode on a light
+        // desktop) their text was the same colour as the desktop's own dialog background.
         setStyleSheet(QString(
             "QLabel { color: %1; background: transparent; }"
-            "QLabel:disabled { color: %6; }"
+            "QLabel:disabled { color: %5; }"
             "QMenu { color: %1; background: %4; border: 1px solid %3; }"
             "QMenu::item:selected { background: %2; }"
-            "QMenu::item:disabled { color: %6; }")
-            .arg(hex(t.text), hex(t.btn), hex(t.border), hex(t.field), hex(t.accent), hex(t.disabled)));
+            "QMenu::item:disabled { color: %5; }"
+            "QMessageBox { background: %6; }")
+            .arg(hex(t.text), hex(t.btn), hex(t.border), hex(t.field), hex(t.disabled), hex(t.bg)));
         if (practiceLink_)   // the download link stays blue, like the Windows launcher's
             practiceLink_->setText(QString("<a style=\"color:%1\" href=\"%2\">Eloise's PTDE Practice Tool</a>")
                                        .arg(dark_ ? "#5aa0fa" : "#005ac8", mctde::PRACTICE_RELEASE_URL));

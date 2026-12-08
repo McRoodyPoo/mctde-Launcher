@@ -3,6 +3,7 @@
 ## v0.7.2
 
 - The launcher window opens on Pop!_OS, Ubuntu 22.04 / 24.04, Linux Mint and Debian 12 again. It was built against a newer Qt than those ship, and quit with "symbol lookup error ... version Qt_6" or didn't start at all.
+- Error and warning popups are readable when Dark Mode doesn't match your desktop's theme. With Dark Mode on and a light desktop, their text was light grey on a light popup.
 
 ## v0.7.1
 
