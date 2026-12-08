@@ -9,8 +9,10 @@ MOC_DIR = $$OUT_PWD/moc
 QT += widgets
 CONFIG += c++17 release warn_on
 CONFIG -= debug_and_release
-# Don't pin the binary to the exact Qt minor it was built against (lets it run on older Qt 6).
-DEFINES += QT_NO_VERSION_TAGGING
+# Keep Qt's version tag (no QT_NO_VERSION_TAGGING): it records the Qt minor this was built against,
+# so tools/check_linux_binary.sh can verify it and an older Qt refuses the binary at startup with
+# "version `Qt_6.x' not found" rather than crashing later on a missing symbol. Dropping the tag
+# doesn't make a build run on older Qt; building against the old Qt does (tools/build_linux_release.sh).
 QMAKE_CXXFLAGS_WARN_ON += -Wno-misleading-indentation
 INCLUDEPATH += .
 

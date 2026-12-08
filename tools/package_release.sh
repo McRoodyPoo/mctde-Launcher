@@ -5,7 +5,10 @@
 #
 # Inputs:
 #   bin/mctde_launcher.exe   Windows build (build_launcher.bat, MSVC). Override with EXE=...
-#   the Linux build          built here by ./build_linux.sh (needs Qt 6 / qmake6)
+#   the Linux build          built here by tools/build_linux_release.sh in an Ubuntu 22.04
+#                            container (docker or podman), so it runs on every supported distro.
+#                            LINUX_BIN=<folder> uses binaries built elsewhere instead, e.g. the
+#                            "mctde-launcher-linux" artifact of the Linux CI build.
 #
 # Output in dist/v<version>/ -- attach everything except legacy-linux/ to one GitHub release
 # tagged v<version>, marked as the latest release:
@@ -33,17 +36,30 @@ done
 EXE=${EXE:-bin/mctde_launcher.exe}
 [[ -f $EXE ]] || { echo "Missing $EXE (build_launcher.bat on Windows)." >&2; exit 1; }
 [[ $(head -c2 "$EXE") == MZ ]] || { echo "$EXE isn't a Windows program." >&2; exit 1; }
-if ! strings -el "$EXE" 2>/dev/null | grep -qx "$VER" && ! strings -a "$EXE" | grep -qx "$VER"; then
+# has_line: grep -qx that reads all its input (grep -q quits at the first match, and under pipefail
+# the broken pipe that gives `strings` reads as "no match").
+has_line() { grep -cx -- "$1" >/dev/null; }
+if ! strings -el "$EXE" 2>/dev/null | has_line "$VER" && ! strings -a "$EXE" | has_line "$VER"; then
     echo "Warning: $EXE doesn't seem to contain version $VER -- is it a fresh build?" >&2
 fi
 for d in README.md CHANGELOG.md LICENSE dist/README-LINUX.md CHANGELOG-LINUX.md; do
     [[ -f $d ]] || { echo "Missing $d." >&2; exit 1; }
 done
 
-echo "Building the Linux launcher..."
-rm -rf build bin/mctde-launcher bin/mctde-launcher-cli
-./build_linux.sh
-[[ -x bin/mctde-launcher ]] || { echo "The Linux build failed (is Qt 6 / qmake6 installed?)." >&2; exit 1; }
+# The Linux binaries must come from the Ubuntu 22.04 build: one linked against this machine's own
+# Qt / glibc can fail to start on older distros.
+if [[ -n ${LINUX_BIN:-} ]]; then
+    for b in mctde-launcher mctde-launcher-cli; do
+        [[ -f $LINUX_BIN/$b ]] || { echo "Missing $LINUX_BIN/$b." >&2; exit 1; }
+    done
+    tools/check_linux_binary.sh "$LINUX_BIN/mctde-launcher" "$LINUX_BIN/mctde-launcher-cli"
+else
+    echo "Building the Linux launcher (Ubuntu 22.04 container)..."
+    tools/build_linux_release.sh
+    LINUX_BIN=bin
+fi
+strings -a "$LINUX_BIN/mctde-launcher" | has_line "$VER" ||
+    echo "Warning: $LINUX_BIN/mctde-launcher doesn't seem to contain version $VER -- is it a fresh build?" >&2
 
 OUT=dist/v$VER
 rm -rf "$OUT"; mkdir -p "$OUT/stage-win" "$OUT/stage-linux" "$OUT/legacy-linux"
@@ -66,7 +82,7 @@ mkzip "$OUT/mctde-launcher-windows.zip" "$OUT"/stage-win/{mctde_launcher.exe,REA
 cp "$OUT/stage-win/mctde_launcher.exe" "$OUT/mctde_launcher.exe"
 
 # Linux
-cp bin/mctde-launcher bin/mctde-launcher-cli dist/README-LINUX.md CHANGELOG-LINUX.md LICENSE "$OUT/stage-linux/"
+cp "$LINUX_BIN/mctde-launcher" "$LINUX_BIN/mctde-launcher-cli" dist/README-LINUX.md CHANGELOG-LINUX.md LICENSE "$OUT/stage-linux/"
 strip "$OUT/stage-linux/mctde-launcher" "$OUT/stage-linux/mctde-launcher-cli"
 chmod 755 "$OUT/stage-linux/mctde-launcher" "$OUT/stage-linux/mctde-launcher-cli"
 mkzip "$OUT/mctde-launcher-linux.zip" \

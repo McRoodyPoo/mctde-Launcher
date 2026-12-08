@@ -4,6 +4,8 @@
 #   bin/mctde-launcher-cli  command line only, no Qt needed (fallback / scripting)
 # Needs a C++17 compiler; the window also needs Qt 6 base dev files (qmake6).
 # Copy them into the PTDE DATA folder beside DARKSOULS.exe.
+# The result only runs on distros with this machine's Qt / glibc or newer. Binaries for a release
+# come from tools/build_linux_release.sh, which runs this script in an Ubuntu 22.04 container.
 set -e
 cd "$(dirname "$0")"
 CXX="${CXX:-g++}"

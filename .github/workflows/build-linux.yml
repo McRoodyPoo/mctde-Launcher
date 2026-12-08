@@ -1,0 +1,87 @@
+name: Build Linux launcher (Ubuntu 22.04 baseline)
+
+# Builds mctde-launcher / mctde-launcher-cli in an Ubuntu 22.04 container (Qt 6.2, glibc 2.35), the
+# oldest distro the Linux launcher supports, so the binaries run there and on everything newer. A
+# build from a newer distro's Qt fails on older ones with "symbol lookup error ... version Qt_6".
+# The binaries are uploaded as a workflow artifact on every run; tools/package_release.sh takes
+# them with LINUX_BIN=<folder>.
+
+on:
+  push:
+    paths:
+      - 'linux/**'
+      - 'core/**'
+      - 'mctde-launcher.pro'
+      - 'build_linux.sh'
+      - 'tools/check_linux_binary.sh'
+      - '*.bmp'
+      - '*.png'
+      - 'CHANGELOG-LINUX.md'
+      - 'mctde-Link.CHANGELOG.md'
+      - '.github/workflows/build-linux.yml'
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    steps:
+      - name: Install the toolchain and Qt 6.2
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+              g++ make qt6-base-dev libgl1-mesa-dev binutils
+
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: |
+          ./build_linux.sh
+          test -x bin/mctde-launcher -a -x bin/mctde-launcher-cli
+
+      - name: Check glibc / libstdc++ / Qt requirements
+        run: tools/check_linux_binary.sh bin/mctde-launcher bin/mctde-launcher-cli
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mctde-launcher-linux
+          path: |
+            bin/mctde-launcher
+            bin/mctde-launcher-cli
+          if-no-files-found: error
+
+  # Start the window on old and current distros with every symbol resolved up front (LD_BIND_NOW),
+  # so a symbol the distro's Qt lacks fails here instead of on someone's desktop.
+  run:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:22.04', 'ubuntu:24.04', 'debian:12', 'debian:testing']
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mctde-launcher-linux
+          path: bin
+
+      - name: Install the Qt 6 runtime
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libqt6widgets6
+
+      - name: Start the launcher
+        env:
+          QT_QPA_PLATFORM: offscreen
+          LD_BIND_NOW: '1'
+        run: |
+          chmod +x bin/mctde-launcher bin/mctde-launcher-cli
+          mkdir -p /tmp/home /tmp/game
+          export HOME=/tmp/home
+          bin/mctde-launcher-cli status || true
+          # Still up after 5 seconds = it started; anything else (a loader error included) fails.
+          status=0
+          timeout 5 bin/mctde-launcher --dir /tmp/game || status=$?
+          test "$status" -eq 124
