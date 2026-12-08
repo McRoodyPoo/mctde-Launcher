@@ -1,5 +1,9 @@
 # mctde-Launcher for Linux Changelog
 
+## v0.7.2
+
+- The launcher window opens on Pop!_OS, Ubuntu 22.04 / 24.04, Linux Mint and Debian 12 again. It was built against a newer Qt than those ship, and quit with "symbol lookup error ... version Qt_6" or didn't start at all.
+
 ## v0.7.1
 
 - Settings → Vulkan no longer comes up blank: the greyed toggle and dxvk.conf rows now show.

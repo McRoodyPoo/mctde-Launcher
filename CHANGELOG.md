@@ -1,5 +1,9 @@
 # mctde-Launcher Changelog
 
+## v0.7.2
+
+- No Windows changes: this release fixes the Linux launcher on distros with an older Qt (one shared version).
+
 ## v0.7.1
 
 - No Windows changes: this release fixes the Linux launcher's Vulkan tab (one shared version).
