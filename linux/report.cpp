@@ -74,6 +74,44 @@ static std::string Excerpt(const std::string& path, size_t head, size_t tail) {
     return out;
 }
 
+// Proton's detailed log is mostly module-load and thread-context noise; the lines that explain a
+// crash (the exception, what the game printed, which non-Windows DLLs it loaded) sit in the middle,
+// where a plain head-and-tail excerpt drops them. Keep the header, every telling line, and the end.
+static bool Telling(const std::string& l) {
+    auto has = [&l](const char* t) { return l.find(t) != std::string::npos; };
+    if (has("NtGetContextThread") || has("trace:unwind:") || has("libc_addr_cb")) return false;
+    if (has("trace:seh:") || has("err:") || has(":debugstr:") || has("Unhandled") || has("wine: ")) return true;
+    if (has("trace:loaddll:"))   // DLLs from outside C:\windows, and any native (non-Wine) one
+        return !has("C:\\\\windows\\\\") || !has(": builtin");
+    return false;
+}
+static std::string ProtonLogExcerpt(const std::string& path) {
+    std::string s;
+    if (!Slurp(path, s)) return "(no such file)\n";
+    auto v = SplitLines(s);
+    if (v.empty()) return "(empty)\n";
+    std::string out;
+    size_t i = 0;
+    for (int rules = 0; i < v.size() && i < 60 && rules < 2; ++i) {   // header: up to the second ==== line
+        if (v[i].rfind("=====", 0) == 0) ++rules;
+        out += v[i] + "\n";
+    }
+    std::vector<std::string> keep;
+    for (; i < v.size(); ++i) if (Telling(v[i])) keep.push_back(v[i]);
+    out += "[the telling lines of " + std::to_string(v.size()) + ": exceptions, errors, game messages, non-Windows DLLs]\n";
+    const size_t head = 200, tail = 800;
+    if (keep.size() <= head + tail) {
+        for (const auto& l : keep) out += l + "\n";
+    } else {
+        for (size_t k = 0; k < head; ++k) out += keep[k] + "\n";
+        out += "[... " + std::to_string(keep.size() - head - tail) + " lines left out ...]\n";
+        for (size_t k = keep.size() - tail; k < keep.size(); ++k) out += keep[k] + "\n";
+    }
+    out += "[the last lines, as written]\n";
+    for (size_t k = v.size() > 40 ? v.size() - 40 : 0; k < v.size(); ++k) out += v[k] + "\n";
+    return out;
+}
+
 static void ReplaceAll(std::string& s, const std::string& from, const std::string& to) {
     if (from.empty()) return;
     for (size_t p = 0; (p = s.find(from, p)) != std::string::npos; p += to.size()) s.replace(p, from.size(), to);
@@ -226,9 +264,13 @@ std::string Write(const mctde::Install& inst, const launch::Result* run) {
     r += Section("Proton's output (mctde_launcher_proton.log)");
     r += Excerpt(inst.Path("mctde_launcher_proton.log"), 40, 160);
     r += Section("Proton's detailed log (" + std::string(launch::PROTON_DEBUG_LOG) + ")");
-    r += Excerpt(inst.Path(launch::PROTON_DEBUG_LOG), 80, 700);
+    r += ProtonLogExcerpt(inst.Path(launch::PROTON_DEBUG_LOG));
     r += Section("DSCM's output (mctde_launcher_dscm.log)");
     r += Excerpt(inst.Path("mctde_launcher_dscm.log"), 20, 60);
+    for (const char* small : { "SteamAPI.log", "PhantomUnleashed.log", "HideSoulCounter.log", "steam_api.ini" }) {
+        r += Section(small);
+        r += Excerpt(inst.Path(small), 40, 60);
+    }
     r += Section("DSFix's log (DSfix.log)");
     r += Excerpt(inst.Path("DSfix.log"), 30, 90);
     r += Section("mctde-Link's log (mctde-link.log; only written with EnableLogging=1)");
