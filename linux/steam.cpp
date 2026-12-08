@@ -78,7 +78,7 @@ static std::string FindCompatData(const std::vector<std::string>& libs, std::vec
         std::string p = l + "/steamapps/compatdata/" + PTDE_APPID;
         if (IsDir(p)) { notes.push_back("PTDE isn't in any Steam library; using its existing prefix in " + l); return p; }
     }
-    notes.push_back("No PTDE prefix found; Proton will create a fresh one (no existing saves).");
+    notes.push_back("PTDE isn't in Steam (that's fine); the game gets its own new prefix on first PLAY.");
     return libs.front() + "/steamapps/compatdata/" + PTDE_APPID;
 }
 
@@ -187,7 +187,8 @@ static bool FindRuntime(const Env& env, std::string& entry, std::string& err) {
         if (!dir.empty() && IsFile(e)) { entry = e; return true; }
     }
     err = "This Proton build needs the Steam Linux Runtime (appid " + rt + "), which isn't installed. "
-          "Launch any Proton game from Steam once so Steam downloads it.";
+          "In Steam, install it from Library > Tools (\"Steam Linux Runtime\"), or launch any "
+          "Proton game once so Steam downloads it.";
     return false;
 }
 

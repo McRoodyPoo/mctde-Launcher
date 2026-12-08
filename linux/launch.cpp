@@ -11,6 +11,7 @@
 #include <signal.h>
 #include <spawn.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
@@ -66,6 +67,19 @@ static std::vector<std::string> BuildEnv(const steam::Env& env, const std::strin
     out.push_back(std::string("SteamGameId=") + steam::PLAY_APPID);
     out.push_back("MCTDE_VIA_LAUNCHER=1");
     return out;
+}
+
+// Proton takes a lock file inside STEAM_COMPAT_DATA_PATH before anything else and never creates
+// that folder itself (Steam does, for games in its library). Most players don't have PTDE in Steam,
+// so there's no compatdata/211420 until we make it; without it Proton quits at once with exit code 1.
+static bool EnsurePrefixDir(const steam::Env& env, std::string& err) {
+    const std::string& d = env.compatData;
+    for (size_t i = 1; i <= d.size(); ++i)
+        if (i == d.size() || d[i] == '/') mkdir(d.substr(0, i).c_str(), 0755);
+    struct stat st;
+    if (stat(d.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) return true;
+    err = "Couldn't create the game's Proton prefix folder:\n" + d + "\n(" + strerror(errno) + ")";
+    return false;
 }
 
 // argv for `<runtime> --verb=V -- <proton> V <exe>` (or just `<proton> V <exe>`).
@@ -141,6 +155,7 @@ Result PlayGame(const steam::Env& env, const mctde::Install& inst, int watchSec)
         return r;
     }
     if (!steam::StartClientAndWait(90, r.error)) return r;
+    if (!EnsurePrefixDir(env, r.error)) return r;
 
     inst.PrepareLaunch();
 
@@ -208,6 +223,7 @@ Result LaunchDscm(const steam::Env& env, const mctde::Install& inst, const std::
     if (exePath.empty() || !plat::FileExists(exePath)) { r.error = "DSCM.exe wasn't found."; return r; }
     if (!FindRunningDscm().empty()) { r.started = true; return r; }   // already up
     if (!steam::StartClientAndWait(90, r.error)) return r;
+    if (!EnsurePrefixDir(env, r.error)) return r;
     const std::string dir = DirOf(exePath);
     // Run in place from its own folder so DSCM's self-updater keeps working.
     r = Spawn(BuildArgv(env, "run", exePath), BuildEnv(env, StripSlash(inst.Dir())), dir,

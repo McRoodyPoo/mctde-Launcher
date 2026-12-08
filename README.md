@@ -21,9 +21,10 @@ It sits in the game's `DATA` folder beside `DARKSOULS.exe` and provides:
 ## Linux (native launcher, in progress)
 
 `mctde-launcher` is a native Linux build that sits in the same `DATA` folder. PLAY runs
-`DARKSOULS.exe` through Proton in PTDE's own Steam prefix (where your saves live), using the Proton
-build Steam has selected for PTDE and the Steam Linux Runtime it needs, and starts Steam first if
-it isn't running. Plain Wine can't work: the game's `steam_api.dll` has to reach the Steam client,
+`DARKSOULS.exe` through Proton with a Proton build from your Steam install and the Steam Linux
+Runtime it needs, and starts Steam first if it isn't running. PTDE doesn't have to be in your Steam
+library: if it is, its existing prefix (your saves) and Proton choice are used, otherwise the
+launcher makes a new prefix. Plain Wine can't work: the game's `steam_api.dll` has to reach the Steam client,
 and only Proton bridges it into the prefix. `steam_appid.txt` (480) is still what keeps the game
 on the shared mctde pool.
 

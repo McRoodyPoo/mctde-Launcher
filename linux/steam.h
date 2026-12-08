@@ -1,8 +1,13 @@
 // linux/steam.h
 //
 // Finds what a native Linux launcher needs to run the Windows game the way Steam would: the Steam
-// client, PTDE's Proton prefix (where the saves live), the Proton build Steam has picked for PTDE,
-// and the Steam Linux Runtime container that Proton build requires.
+// client, a Proton prefix for the game, a Proton build, and the Steam Linux Runtime container that
+// Proton build requires.
+//
+// PTDE does NOT have to be in the player's Steam library, and most players' isn't: the game runs as
+// Spacewar (480), which every Steam account has. Nothing here may depend on owning or having
+// installed PTDE through Steam. When Steam does know PTDE (211420), its prefix and Proton choice
+// are reused so existing saves carry over; otherwise the launcher makes a prefix in the same place.
 //
 // Why not plain Wine: DARKSOULS.exe's steam_api.dll must reach a running Steam client. On Linux the
 // client is a native program, and only Proton bridges it into the prefix (lsteamclient + its
@@ -24,7 +29,7 @@ constexpr const char* PLAY_APPID = "480";
 struct Env {
     std::string root;            // Steam client install (…/.local/share/Steam)
     std::vector<std::string> libraries;   // every library folder, root first
-    std::string compatData;      // …/steamapps/compatdata/211420 (may not exist yet; Proton makes it)
+    std::string compatData;      // …/steamapps/compatdata/211420 (may not exist yet; launch.cpp makes it)
     std::string protonName;      // Steam's internal tool name, e.g. "proton_experimental"
     std::string protonDir;       // directory holding the `proton` script
     std::string runtimeEntry;    // …/SteamLinuxRuntime_N/_v2-entry-point, "" if not required

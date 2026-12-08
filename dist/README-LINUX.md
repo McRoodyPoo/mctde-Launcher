@@ -6,10 +6,12 @@ ported yet (see Known limitations).
 
 ## What you need
 
-- **Steam** and **Proton**. The launcher uses the Proton version Steam has set for PTDE (Proton
-  Experimental by default).
-- **PTDE launched through Steam/Proton at least once.** That's what creates the Proton prefix your
-  saves live in. The launcher uses that same prefix.
+- **Steam**, signed in, and a **Proton** build installed in it (Steam > Library > Tools > Proton
+  Experimental; it's free).
+- **You don't need PTDE in your Steam library.** The game runs as Spacewar, which every Steam
+  account has. If you do have PTDE in Steam and have played it there, the launcher uses that same
+  Proton prefix and Proton version, so your saves carry over; otherwise it makes a new prefix the
+  first time you press PLAY (that first start takes a little longer).
 - **Qt 6** for the window. It's preinstalled on KDE desktops and the Steam Deck's desktop mode.
   Elsewhere, install it from your package manager (`qt6-base`, `libqt6widgets6` or similar). If you
   can't, use `mctde-launcher-cli` instead (see below).
