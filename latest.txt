@@ -1,5 +1,5 @@
 # Update manifest for Linux launchers older than 0.6.0 (and installers older than 0.4.0), read from
 # the `linux` branch. Newer builds read mctde-Link's latest.txt (mctde-launcher=) instead.
-mctde-launcher-linux=0.7.4
-mctde-launcher-linux-url=https://github.com/McRoodyPoo/mctde-Launcher/releases/download/v0.7.4/mctde-launcher-linux-0.7.4.tar.gz
-mctde-launcher-linux-sha256=14da620ff5d35dfa627424454eee5e8ea3e40ed535c416fa79d0666af2397d8c
+mctde-launcher-linux=0.7.5
+mctde-launcher-linux-url=https://github.com/McRoodyPoo/mctde-Launcher/releases/download/v0.7.5/mctde-launcher-linux-0.7.5.tar.gz
+mctde-launcher-linux-sha256=d323c62ca152cbe51a65d27374e31c878e54db8cfa9a36b5dbc9d3dbc5d51192
