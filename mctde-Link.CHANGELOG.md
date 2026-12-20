@@ -1,5 +1,33 @@
 # Changelog
 
+## v0.4.15 - QuietUpdate
+
+- The mctde-Link update pop-up no longer shows when mctde-Launcher is installed; the launcher updates Link instead.
+
+## v0.4.14 - TruePing
+
+- Live ping is more accurate: it no longer rounds up in steps of about 17 ms.
+- On by default; `[TruePing] FastPollMs=0` turns it off.
+
+## v0.4.13 - LauncherPrompt
+
+- The prompt to install mctde-Launcher is simpler, links to the source, and has a "Don't show me again" checkbox.
+- `[Launcher] ShowInstallPrompt=1` brings the prompt back.
+
+## v0.4.12 - WarpSound
+
+- Fixed the Traversal Trinket's sound cutting off partway through a warp.
+- On by default; `[WarpSoundFix] Enabled=0` turns it off.
+
+## v0.4.11 - NoHitch
+
+- Fixed hitching while enemies and scenery load in as you move (most noticeable in Firelink Shrine).
+
+## v0.4.10 - CursorFix
+
+- Fixed the equipment menu jumping to the bottom of the list when you open an empty slot.
+- On by default; `[EquipCursorFix] Enabled=0` turns it off.
+
 ## v0.4.9 - NoRedist
 
 - Works on a fresh Windows install: `d3d9.dll` now has the C++ runtime built in. Before, a PC without the Visual C++ 2015-2022 (x86) redistributable couldn't load mctde-Link and Dark Souls closed immediately.
