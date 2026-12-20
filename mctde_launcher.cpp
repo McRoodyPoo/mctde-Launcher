@@ -47,10 +47,11 @@
 #define WM_VERSIONS_READY  (WM_APP + 2)
 #define WM_UPDATE_DONE     (WM_APP + 3)   // the Update button's background work has finished
 #define WM_UPDATE_PROGRESS (WM_APP + 4)   // ...or its percentage changed
+#define WM_AUTOUPDATE_DONE (WM_APP + 5)   // the automatic (Auto-Update) check/update has finished
 
 // This launcher's own version, shared with the Linux launcher (linux/version.h). Bump both on each
 // launcher release and keep latest.txt's mctde-launcher= line in sync, or self-update can loop.
-static const char* LAUNCHER_VERSION = "0.7.3";   // == core/install.cpp == linux/version.h
+static const char* LAUNCHER_VERSION = "0.7.4";   // == core/install.cpp == linux/version.h
 
 // ---- mctde itself (the game-data mod): where the Update button downloads it from.
 //
@@ -228,6 +229,8 @@ static HWND g_lblClock    = nullptr;     // live date/time readout in the top-le
 static std::string g_latestLink, g_latestLauncher, g_latestMctde;  // filled by the update thread
 static HWND g_btnUpdate   = nullptr;     // "Update ..." button; stands in for the Auto-Update toggle
 static bool g_updateBusy  = false;       // the Update button's download is running
+static bool g_autoUpdating = false;      // Auto-Update is on and its check/update is still running: PLAY waits
+static bool g_autoPlayPending = false;   // the Auto-Play countdown starts once that has finished
 static volatile LONG g_updatePct = -1;   // its progress in percent (mctde only); -1 = none to show
 static std::wstring g_updateError;       // why it failed, when there is something specific to say
 static bool g_mctdeVisited = false;      // Update already opened the mctde download page this run
@@ -4601,8 +4604,11 @@ static bool FetchLatestManifest(std::string& manifest) {
 }
 // Background: read latest.txt, refresh the version label, and (if Auto-Update is on) update
 // mctde-Link and/or the launcher when out of date.
-static DWORD WINAPI UpdateThread(LPVOID param) {
-    HWND main = (HWND)param;
+static void UpdateThreadBody(HWND main) {
+#ifdef MCTDE_TEST_MANIFEST   // test builds only: MCTDE_TEST_SLOW_UPDATE=<ms> stretches the check so it can be observed
+    wchar_t slow[16] = {0};
+    if (GetEnvironmentVariableW(L"MCTDE_TEST_SLOW_UPDATE", slow, 16) > 0) Sleep((DWORD)_wtoi(slow));
+#endif
 
     // Self-heal: if mctde-Link's d3d9.dll is missing entirely (deleted, or never installed),
     // pull the latest release so the mod can load. Done first, before anything else: it's
@@ -4613,7 +4619,7 @@ static DWORD WINAPI UpdateThread(LPVOID param) {
 
     std::string manifest;
     if (!FetchLatestManifest(manifest))
-        return 0;
+        return;
     g_latestLink = ParseKv(manifest, "mctde-link");
     g_latestLauncher = ParseKv(manifest, "mctde-launcher");
     g_latestMctde = ParseKv(manifest, "mctde");
@@ -4621,7 +4627,7 @@ static DWORD WINAPI UpdateThread(LPVOID param) {
 
     wchar_t skip[8] = {0};
     bool justRelaunched = GetEnvironmentVariableW(L"MCTDE_SKIP_UPDATE", skip, 8) > 0;
-    if (!AutoUpdateEnabled() || justRelaunched) return 0;
+    if (!AutoUpdateEnabled() || justRelaunched) return;
 
     std::string instLink = LinkInstalledVersion();
     bool linkOut = !g_latestLink.empty() && !instLink.empty() && CmpVer(g_latestLink, instLink) > 0;
@@ -4629,6 +4635,13 @@ static DWORD WINAPI UpdateThread(LPVOID param) {
 
     if (linkOut && UpdateLink() && IsWindow(main)) PostMessageW(main, WM_VERSIONS_READY, 0, 0);
     if (launcherOut) UpdateLauncherAndRelaunch();   // may relaunch + exit
+}
+// Whatever way it ends (up to date, updated, offline, failed), the window is told, so PLAY, held
+// back while Auto-Update works, is released.
+static DWORD WINAPI UpdateThread(LPVOID param) {
+    HWND main = (HWND)param;
+    UpdateThreadBody(main);
+    if (IsWindow(main)) PostMessageW(main, WM_AUTOUPDATE_DONE, 0, 0);
     return 0;
 }
 
@@ -4650,6 +4663,7 @@ static DWORD WINAPI LinkUpdateThread(LPVOID param) {
     std::string instLink = LinkInstalledVersion();
     bool linkOut = !g_latestLink.empty() && !instLink.empty() && CmpVer(g_latestLink, instLink) > 0;
     if (linkOut && UpdateLink() && IsWindow(main)) PostMessageW(main, WM_VERSIONS_READY, 0, 0);
+    if (IsWindow(main)) PostMessageW(main, WM_AUTOUPDATE_DONE, 0, 0);
     return 0;
 }
 
@@ -4937,6 +4951,7 @@ static void ApplyAnd(HWND hWnd, bool launch) {
 // the guard. On top of that we skip Auto-Play entirely when the game is already running, so it can
 // never stack a second instance.
 static void CancelAutoPlay() {
+    g_autoPlayPending = false;
     if (!g_autoActive) return;
     g_autoActive = false;
     KillTimer(g_hMain, IDT_AUTOPLAY);
@@ -4954,8 +4969,25 @@ static void AutoPlayTick(HWND hWnd) {
     wchar_t t[16]; wsprintfW(t, L"STOP (%d)", g_autoCount);
     if (g_btnPlay) { SetWindowTextW(g_btnPlay, t); InvalidateRect(g_btnPlay, nullptr, TRUE); }
 }
+// PLAY is unavailable while files are being replaced: by the Update button, or by Auto-Update's own
+// check and update (only when Auto-Update is on; with it off nothing is replaced behind your back).
+static void RefreshPlayHold() {
+    if (!g_btnPlay) return;
+    const bool hold = g_updateBusy || g_autoUpdating;
+    if ((IsWindowEnabled(g_btnPlay) != 0) == !hold) return;
+    EnableWindow(g_btnPlay, !hold);
+    if (!hold && !g_autoActive) SetWindowTextW(g_btnPlay, L"PLAY");
+    InvalidateRect(g_btnPlay, nullptr, TRUE);
+}
+// Auto-Update is on and about to check/update in the background: hold PLAY until WM_AUTOUPDATE_DONE.
+static void BeginAutoUpdateHold() {
+    g_autoUpdating = true;
+    RefreshPlayHold();
+}
+
 static void StartAutoPlay(HWND hWnd) {
     if (!AutoPlayEnabled()) return;
+    if (g_autoUpdating) { g_autoPlayPending = true; return; }   // the countdown starts when the update is done
     if (GameRunning()) return;                // the game's already up -- don't launch a second copy
     g_autoActive = true; g_autoCount = 5;
     wchar_t t[16]; wsprintfW(t, L"STOP (%d)", g_autoCount);
@@ -5409,7 +5441,9 @@ static LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
         SetTimer(hWnd, IDT_XINPUT, 33, nullptr);
         SendMessageW(hWnd, WM_CHANGEUISTATE, MAKEWPARAM(UIS_CLEAR, UISF_HIDEFOCUS | UISF_HIDEACCEL), 0);
         SetFocus(play);
+        if (AutoUpdateEnabled()) BeginAutoUpdateHold();   // PLAY waits until the launcher is up to date
         if (HANDLE ut = CreateThread(NULL, 0, UpdateThread, hWnd, 0, NULL)) CloseHandle(ut);
+        else { g_autoUpdating = false; RefreshPlayHold(); }
 
         // initial state from disk
         SendMessageW(g_chkPhantom, BM_SETCHECK, PhantomEnabled() ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -5488,14 +5522,26 @@ static LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
     }
     case WM_VERSIONS_READY:
         SetVersionLabel(hWnd);         // also swaps the Auto-Update toggle / Update button
+        if (g_autoUpdating && g_btnPlay) {   // something is being downloaded: say so on the held PLAY
+            const UpdateNeeds n = CurrentNeeds();
+            if (n.link || n.launcher) { SetWindowTextW(g_btnPlay, L"UPDATING"); InvalidateRect(g_btnPlay, nullptr, TRUE); }
+        }
         return 0;
+    case WM_AUTOUPDATE_DONE: {         // Auto-Update's check/update is over, however it went
+        g_autoUpdating = false;
+        RefreshPlayHold();
+        const bool startCountdown = g_autoPlayPending;
+        g_autoPlayPending = false;
+        if (startCountdown) StartAutoPlay(hWnd);
+        return 0;
+    }
     case WM_UPDATE_PROGRESS:           // the Update button's percentage moved
         RefreshUpdateButton();
         return 0;
     case WM_UPDATE_DONE:               // the Update button's download finished (wParam 1 = worked)
         g_updateBusy = false;
         g_updatePct = -1;
-        EnableWindow(g_btnPlay, TRUE);
+        RefreshPlayHold();
         SetVersionLabel(hWnd);
         if (!wParam)
             MessageBoxW(hWnd, !g_updateError.empty() ? g_updateError.c_str()
@@ -5518,7 +5564,7 @@ static LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
         case IDC_BTN_CHANGELOG: OpenChangelog(hWnd);   return 0;
         case IDC_BTN_PLAY:
             if (wasCountingDown) return 0;     // it was STOP: countdown cancelled, don't launch
-            if (g_updateBusy) return 0;        // files are being replaced (a controller's A still reaches a greyed-out PLAY)
+            if (g_updateBusy || g_autoUpdating) return 0;   // files are being replaced (a controller's A still reaches a greyed-out PLAY)
             ApplyAnd(hWnd, true);  return 0;
         case IDC_BTN_EXIT:
             if (!OkToLeaveUpdate(hWnd)) return 0;
@@ -5527,9 +5573,11 @@ static LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
             // Persist the toggle immediately, and on enable kick a background mctde-Link update so
             // ticking the box updates Link right away instead of waiting for the next launch.
             SetAutoUpdate(CtlChecked(g_chkAutoUpdate));
-            if (CtlChecked(g_chkAutoUpdate)) {
+            if (CtlChecked(g_chkAutoUpdate) && !g_autoUpdating) {
+                BeginAutoUpdateHold();   // switched on: PLAY waits while mctde-Link is brought up to date
                 HANDLE t = CreateThread(nullptr, 0, LinkUpdateThread, hWnd, 0, nullptr);
                 if (t) CloseHandle(t);
+                else { g_autoUpdating = false; RefreshPlayHold(); }
             }
             RefreshUpdateButton();   // switched off with something out of date: the button takes over
             return 0;
@@ -5559,10 +5607,10 @@ static LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
                 g_updateBusy = true;
                 g_updatePct = -1;
                 g_updateError.clear();
-                EnableWindow(g_btnPlay, FALSE);   // no starting the game while its files are replaced
+                RefreshPlayHold();                // no starting the game while its files are replaced
                 HANDLE t = CreateThread(nullptr, 0, ManualUpdateThread, hWnd, 0, nullptr);
                 if (t) CloseHandle(t);
-                else { g_updateBusy = false; EnableWindow(g_btnPlay, TRUE); }
+                else { g_updateBusy = false; RefreshPlayHold(); }
             }
             RefreshUpdateButton();
             return 0;

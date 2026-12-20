@@ -1,5 +1,10 @@
 # mctde-Launcher Changelog
 
+## v0.7.4
+
+- With Auto-Update on, PLAY waits until the launcher and mctde-Link are up to date. Before, you could start the game while an update was still downloading.
+- Auto-Play's countdown waits for that too.
+
 ## v0.7.3
 
 - The version line also shows mctde. An out-of-date entry gets a "!" and becomes a link: to the source on GitHub, or for mctde to its NexusMods page.

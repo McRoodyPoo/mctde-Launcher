@@ -1,5 +1,9 @@
 # mctde-Launcher for Linux Changelog
 
+## v0.7.4
+
+- With Auto-Update off, PLAY no longer waits for the update check to finish.
+
 ## v0.7.3
 
 - Auto-Update is now off for new installs. If you already have it on, it stays on.

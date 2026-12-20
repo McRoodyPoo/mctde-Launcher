@@ -296,8 +296,8 @@ private:
 
     // ---- auto-update (linux/update.h): mctde-Link + this launcher, in the background at startup
     void StartUpdateCheck() {
-        updating_ = true;
         const bool autoUpdate = inst_.AutoUpdate();
+        updating_ = autoUpdate;   // PLAY waits only when Auto-Update may replace files; a plain check never holds it
         RunAsync<update::Outcome>(this,
             [this, autoUpdate] { return update::Run(inst_, ExeDir(), autoUpdate); },
             [this](update::Outcome o) {
