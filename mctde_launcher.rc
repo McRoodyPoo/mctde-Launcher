@@ -16,3 +16,4 @@ IDB_BG_LIGHT BITMAP "mctde_bg_light.bmp"
 // Changelogs embedded as raw text so the launcher stays self-contained.
 IDR_CHANGELOG_LAUNCHER  RCDATA "CHANGELOG.md"
 IDR_CHANGELOG_MCTDELINK RCDATA "mctde-Link.CHANGELOG.md"
+IDR_CHANGELOG_INSTALLER RCDATA "mctde-Installer.CHANGELOG.md"

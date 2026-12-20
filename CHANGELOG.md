@@ -2,7 +2,8 @@
 
 ## v0.7.2
 
-- No Windows changes: this release fixes the Linux launcher on distros with an older Qt (one shared version).
+- Changelog has a tab each for mctde-Launcher, mctde-Link and mctde-Installer, instead of one long page. LB / RB switch tabs on a controller.
+- Also fixes the Linux launcher on distros with an older Qt (one shared version).
 
 ## v0.7.1
 

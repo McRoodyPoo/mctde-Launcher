@@ -14,6 +14,7 @@ on:
       - '*.ico'
       - '*.png'
       - 'mctde-Link.CHANGELOG.md'
+      - 'mctde-Installer.CHANGELOG.md'
       - 'CHANGELOG.md'
       - '.github/workflows/build.yml'
   pull_request:

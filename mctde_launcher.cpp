@@ -124,6 +124,11 @@ static const wchar_t* PRACTICE_RELEASE_URL =
 #define IDC_SET_SAVE     2042
 #define IDC_SET_CANCEL   2043
 #define IDC_SET_TAB_VK   2044
+// Changelog window: one tab per project, over one shared read-only text box.
+#define IDC_CL_TAB_LAUNCHER  2050
+#define IDC_CL_TAB_LINK      2051
+#define IDC_CL_TAB_INSTALLER 2052
+#define IDC_CL_TEXT          2053
 // Vulkan (DXVK) config tab controls.
 #define IDC_VK_ENABLE    2400   // on/off toggle: mctde-link.ini [Compatibility] RealD3D9Path
 #define IDC_VK_PRESENT   2401   // dxvk.conf d3d9.presentInterval
@@ -3561,15 +3566,25 @@ static std::wstring Utf8ToWide(const std::string& s) {
     return w;
 }
 
-// Combine the two changelogs (launcher + mctde-Link) into one CRLF-normalized wide string.
-static std::wstring BuildChangelogText(const std::string& launcherMd, const std::string& linkMd) {
-    std::string combined =
-        "=== mctde-Launcher ===\n\n" + launcherMd +
-        "\n\n\n=== mctde-Link ===\n\n" + linkMd;
-    std::string norm; norm.reserve(combined.size() + 128);
-    for (char c : combined) { if (c == '\r') continue; if (c == '\n') norm += "\r\n"; else norm += c; }
+// One changelog as a CRLF-normalized wide string (what a multiline EDIT wants).
+static std::wstring ChangelogText(const std::string& md) {
+    std::string norm; norm.reserve(md.size() + 128);
+    for (char c : md) { if (c == '\r') continue; if (c == '\n') norm += "\r\n"; else norm += c; }
     return Utf8ToWide(norm);
 }
+
+// The Changelog window's tabs: mctde-Launcher, mctde-Link, mctde-Installer. Each has its
+// embedded copy (shown at once, and the offline fallback) and a live copy on GitHub.
+static const int CL_TABS = 3;
+struct ChangelogSource { const wchar_t* title; const wchar_t* path; int res; UINT tabId; };
+static const ChangelogSource kChangelogs[CL_TABS] = {
+    { L"mctde-Launcher",  L"/McRoodyPoo/mctde-Launcher/main/CHANGELOG.md",  IDR_CHANGELOG_LAUNCHER,  IDC_CL_TAB_LAUNCHER },
+    { L"mctde-Link",      L"/McRoodyPoo/mctde-Link/main/CHANGELOG.md",      IDR_CHANGELOG_MCTDELINK, IDC_CL_TAB_LINK },
+    { L"mctde-Installer", L"/McRoodyPoo/mctde-Installer/main/CHANGELOG.md", IDR_CHANGELOG_INSTALLER, IDC_CL_TAB_INSTALLER },
+};
+static std::wstring g_clText[CL_TABS];   // what each tab shows (embedded, then live once fetched)
+static HWND g_clHost = nullptr;          // the Changelog window while open (for controller LB/RB)
+static int  g_clTab = 0;
 
 // GET an HTTPS URL into a string with short timeouts. false on any failure (offline/timeout/non-200).
 static bool HttpsGet(const wchar_t* host, const wchar_t* path, std::string& out) {
@@ -3610,57 +3625,86 @@ static bool HttpsGet(const wchar_t* host, const wchar_t* path, std::string& out)
     return ok;
 }
 
-// Fetch both live changelogs from GitHub (per-file fallback to the embedded copy), then hand
-// the combined text back to the window via WM_CHANGELOG_READY. Runs off the UI thread so the
-// dialog opens instantly and never blocks when offline.
+// Fetch the live changelogs from GitHub (per-file fallback to the embedded copy), then hand
+// them back to the window via WM_CHANGELOG_READY. Runs off the UI thread so the dialog opens
+// instantly and never blocks when offline.
 static DWORD WINAPI ChangelogFetchThread(LPVOID param) {
     HWND wnd = (HWND)param;
-    std::string launcherMd, linkMd;
-    if (!HttpsGet(L"raw.githubusercontent.com", L"/McRoodyPoo/mctde-Launcher/main/CHANGELOG.md", launcherMd))
-        launcherMd = LoadTextResource(IDR_CHANGELOG_LAUNCHER);
-    if (!HttpsGet(L"raw.githubusercontent.com", L"/McRoodyPoo/mctde-Link/main/CHANGELOG.md", linkMd))
-        linkMd = LoadTextResource(IDR_CHANGELOG_MCTDELINK);
-    std::wstring text = BuildChangelogText(launcherMd, linkMd);
-    size_t n = text.size() + 1;
-    wchar_t* buf = new wchar_t[n];
-    wmemcpy(buf, text.c_str(), n);
-    if (!IsWindow(wnd) || !PostMessageW(wnd, WM_CHANGELOG_READY, 0, (LPARAM)buf))
-        delete[] buf;   // window already closed -> drop it
+    std::wstring* texts = new std::wstring[CL_TABS];
+    for (int i = 0; i < CL_TABS; ++i) {
+        std::string md;
+        if (!HttpsGet(L"raw.githubusercontent.com", kChangelogs[i].path, md))
+            md = LoadTextResource(kChangelogs[i].res);
+        texts[i] = ChangelogText(md);
+    }
+    if (!IsWindow(wnd) || !PostMessageW(wnd, WM_CHANGELOG_READY, 0, (LPARAM)texts))
+        delete[] texts;   // window already closed -> drop it
     return 0;
+}
+
+static void ChangelogSelectTab(HWND hWnd, int tab) {
+    g_clTab = tab;
+    if (HWND ed = GetDlgItem(hWnd, IDC_CL_TEXT)) {
+        SetWindowTextW(ed, g_clText[tab].c_str());
+        SendMessageW(ed, EM_SETSEL, 0, 0);       // start at the top, no selection
+        SendMessageW(ed, EM_SCROLLCARET, 0, 0);
+    }
+    for (const ChangelogSource& c : kChangelogs)  // repaint the strip so active/inactive styling updates
+        InvalidateRect(GetDlgItem(hWnd, c.tabId), nullptr, TRUE);
 }
 
 static LRESULT CALLBACK ChangelogWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     LRESULT _tr = 0;
+    if (msg == WM_DRAWITEM) {   // the tab strip, drawn like the Settings tabs
+        LPDRAWITEMSTRUCT d = (LPDRAWITEMSTRUCT)lParam;
+        for (int i = 0; i < CL_TABS; ++i)
+            if (d->CtlType == ODT_BUTTON && d->CtlID == kChangelogs[i].tabId) {
+                SettingsDrawTab(d, i == g_clTab);
+                return TRUE;
+            }
+    }
     if (ThemeHandle(hWnd, msg, wParam, lParam, &_tr)) return _tr;
     switch (msg) {
     case WM_CREATE: {
         RECT rc; GetClientRect(hWnd, &rc);
+        const int TABH = 28, TABW = 128, TABX = 10, TABGAP = 2, TABY = 8, TEXTY = TABY + TABH + 6;
+        for (int i = 0; i < CL_TABS; ++i) {
+            HWND t = CreateWindowW(L"BUTTON", kChangelogs[i].title, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                TABX + i * (TABW + TABGAP), TABY, TABW, TABH, hWnd, (HMENU)(UINT_PTR)kChangelogs[i].tabId, g_inst, nullptr);
+            SendMessageW(t, WM_SETFONT, (WPARAM)g_uiFont, TRUE);
+        }
         HWND ed = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
             WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
-            10, 10, rc.right - 20, rc.bottom - 56, hWnd, (HMENU)100, g_inst, nullptr);
+            10, TEXTY, rc.right - 20, rc.bottom - TEXTY - 46, hWnd, (HMENU)IDC_CL_TEXT, g_inst, nullptr);
         SendMessageW(ed, WM_SETFONT, (WPARAM)g_uiFont, TRUE);
-        // Show the embedded copy instantly (also the offline fallback)...
-        SetWindowTextW(ed, BuildChangelogText(LoadTextResource(IDR_CHANGELOG_LAUNCHER),
-                                              LoadTextResource(IDR_CHANGELOG_MCTDELINK)).c_str());
-        // ...then refresh from GitHub in the background and swap it in if it arrives.
+        // Show the embedded copies instantly (also the offline fallback)...
+        for (int i = 0; i < CL_TABS; ++i) g_clText[i] = ChangelogText(LoadTextResource(kChangelogs[i].res));
+        ChangelogSelectTab(hWnd, 0);
+        // ...then refresh from GitHub in the background and swap them in if they arrive.
         HANDLE th = CreateThread(NULL, 0, ChangelogFetchThread, hWnd, 0, NULL);
         if (th) CloseHandle(th);
-        HWND close = CreateWindowW(L"BUTTON", L"Close", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON | BS_OWNERDRAW,
+        HWND close = CreateWindowW(L"BUTTON", L"Close", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON | BS_OWNERDRAW,
             rc.right - 90, rc.bottom - 38, 80, 28, hWnd, (HMENU)IDCANCEL, g_inst, nullptr);
         SendMessageW(close, WM_SETFONT, (WPARAM)g_uiFont, TRUE);
         return 0;
     }
     case WM_CHANGELOG_READY: {
-        wchar_t* p = (wchar_t*)lParam;
-        if (p) {
-            HWND ed = GetDlgItem(hWnd, 100);
-            if (ed) SetWindowTextW(ed, p);
-            delete[] p;
+        std::wstring* texts = (std::wstring*)lParam;
+        if (texts) {
+            for (int i = 0; i < CL_TABS; ++i) g_clText[i] = texts[i];
+            delete[] texts;
+            if (HWND ed = GetDlgItem(hWnd, IDC_CL_TEXT)) {   // refresh the open tab, keeping the scroll spot
+                int top = (int)SendMessageW(ed, EM_GETFIRSTVISIBLELINE, 0, 0);
+                SetWindowTextW(ed, g_clText[g_clTab].c_str());
+                SendMessageW(ed, EM_LINESCROLL, 0, top);
+            }
         }
         return 0;
     }
     case WM_COMMAND:
         if (LOWORD(wParam) == IDCANCEL) { DestroyWindow(hWnd); return 0; }
+        for (int i = 0; i < CL_TABS; ++i)
+            if (LOWORD(wParam) == kChangelogs[i].tabId) { ChangelogSelectTab(hWnd, i); return 0; }
         return 0;
     case WM_CLOSE: DestroyWindow(hWnd); return 0;
     case WM_DESTROY:
@@ -3686,12 +3730,14 @@ static void OpenChangelog(HWND owner) {
     HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"mctdeChangelog", L"Changelog",
         WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
         rc.left + 30, rc.top + 20, 580, 560, owner, nullptr, g_inst, nullptr);
+    g_clHost = dlg;   // let the controller poll switch tabs (LB/RB)
     EnableWindow(owner, FALSE);
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0)) {
         if (!IsDialogMessageW(dlg, &msg)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
         if (!IsWindow(dlg)) break;
     }
+    g_clHost = nullptr;
     EnableWindow(owner, TRUE);
     SetForegroundWindow(owner);
 }
@@ -4650,6 +4696,11 @@ static void XInputPoll() {
             int t = (pressed & XIB_LB) ? (g_setTab + 2) % 3 : (g_setTab + 1) % 3;
             UINT id = t == 0 ? IDC_SET_TAB_DS : t == 1 ? IDC_SET_TAB_MC : IDC_SET_TAB_VK;
             PostMessageW(g_setHost, WM_COMMAND, id, 0);
+        }
+        // ...and the three Changelog tabs (mctde-Launcher, mctde-Link, mctde-Installer).
+        if ((pressed & (XIB_LB | XIB_RB)) && g_clHost) {
+            int t = (pressed & XIB_LB) ? (g_clTab + CL_TABS - 1) % CL_TABS : (g_clTab + 1) % CL_TABS;
+            PostMessageW(g_clHost, WM_COMMAND, kChangelogs[t].tabId, 0);
         }
     }
 
