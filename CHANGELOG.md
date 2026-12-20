@@ -1,5 +1,13 @@
 # mctde-Launcher Changelog
 
+## v0.7.3
+
+- The version line also shows mctde. An out-of-date entry gets a "!" and becomes a link: to the source on GitHub, or for mctde to its NexusMods page.
+- With Auto-Update off, the toggle turns into an "Update Link" / "Update Launcher" / "Update mctde" button ("Update All" for more than one) when something is out of date.
+- "Update mctde" downloads the new mctde and installs it for you, after asking. Your DSFix settings and key bindings are kept.
+- The Changelog opens by itself the first time you start the launcher after it or mctde-Link was updated.
+- Modders: put `dev` in `mctde-version.txt` next to the game exe and the launcher never offers to replace that copy's mctde files.
+
 ## v0.7.2
 
 - Changelog has a tab each for mctde-Launcher, mctde-Link and mctde-Installer, instead of one long page. LB / RB switch tabs on a controller.

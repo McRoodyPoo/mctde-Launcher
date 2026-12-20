@@ -27,7 +27,9 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <cctype>
 #include <unordered_set>
+#include <functional>
 #include <commctrl.h>
 #include <objidl.h>
 #include <gdiplus.h>
@@ -43,10 +45,36 @@
 
 #define WM_CHANGELOG_READY (WM_APP + 1)
 #define WM_VERSIONS_READY  (WM_APP + 2)
+#define WM_UPDATE_DONE     (WM_APP + 3)   // the Update button's background work has finished
+#define WM_UPDATE_PROGRESS (WM_APP + 4)   // ...or its percentage changed
 
 // This launcher's own version, shared with the Linux launcher (linux/version.h). Bump both on each
 // launcher release and keep latest.txt's mctde-launcher= line in sync, or self-update can loop.
-static const char* LAUNCHER_VERSION = "0.7.2";   // == core/install.cpp == linux/version.h
+static const char* LAUNCHER_VERSION = "0.7.3";   // == core/install.cpp == linux/version.h
+
+// ---- mctde itself (the game-data mod): where the Update button downloads it from.
+//
+//   *** SHARED WITH mctde-Installer -- KEEP THE TWO IN STEP ***
+//   Most recent mctde download (the project's R2 bucket):
+//       https://pub-a585848bebaf4be2a03b1c1051f1ba79.r2.dev/mctde-0.88.zip      (mctde 0.88)
+//   mctde-Installer downloads the same file: MCTDE_MOD_URL and MCTDE_MOD_VERSION in its
+//   src/Installer.cpp. When a new mctde is uploaded to the bucket, change the link and the version
+//   in BOTH repos, release both, and only then bump mctde= in mctde-Link's latest.txt (that line is
+//   what makes launchers offer the update).
+//
+// MCTDE_MOD_HOST + MCTDE_MOD_PATH are that link; MCTDE_VERSION is the version the zip holds.
+#define MCTDE_MOD_HOST L"pub-a585848bebaf4be2a03b1c1051f1ba79.r2.dev"
+#define MCTDE_MOD_PATH L"/mctde-0.88.zip"
+static const char* MCTDE_VERSION = "0.88";
+// Which mctde is installed is recorded in this file beside the game exe: one line, the version.
+// The launcher and mctde-Installer both write it after installing mctde. An install without the
+// file dates from before the file existed, which makes it MCTDE_UNMARKED_VERSION: never bump that.
+#define MCTDE_VERSION_FILE     L"mctde-version.txt"
+#define MCTDE_UNMARKED_VERSION "0.88"
+// Where an out-of-date entry of the version line leads.
+#define LAUNCHER_SOURCE_URL L"https://github.com/McRoodyPoo/mctde-Launcher"
+#define LINK_SOURCE_URL     L"https://github.com/McRoodyPoo/mctde-Link"
+#define MCTDE_NEXUS_URL     L"https://www.nexusmods.com/darksouls/mods/1926"
 
 // Bump this whenever a release must force-reset mctde-link.ini to the documented defaults (e.g. a
 // changed default like Hide Soul Counter now on). On launch, if the ini's [Launcher] ConfigVersion
@@ -152,6 +180,7 @@ static const wchar_t* PRACTICE_RELEASE_URL =
 #define IDC_DS_HIDESOUL   2070
 
 #define IDC_CHK_AUTOPLAY  1013
+#define IDC_BTN_UPDATE    1014   // "Update ..." button shown in place of the Auto-Update toggle
 // Main-window "mctde Settings" button + its dialog.
 #define IDC_BTN_MCTDE     1012
 #define IDC_MC_ADV        2200
@@ -194,9 +223,14 @@ static HWND g_chkDscm     = nullptr;
 static bool g_dscmReady   = false;      // a launchable DSCM.exe path is known
 static DWORD g_dscmPid    = 0;          // pid of a DSCM we launched (to keep it behind us)
 static int  g_dscmFrontTicks = 0;       // IDT_DSCM_FRONT countdown
-static HWND g_lblVersion  = nullptr;
+static HWND g_lblVersion  = nullptr;     // version line: "Launcher x   Link y   mctde z"
 static HWND g_lblClock    = nullptr;     // live date/time readout in the top-left corner
-static std::string g_latestLink, g_latestLauncher;  // filled by the update thread
+static std::string g_latestLink, g_latestLauncher, g_latestMctde;  // filled by the update thread
+static HWND g_btnUpdate   = nullptr;     // "Update ..." button; stands in for the Auto-Update toggle
+static bool g_updateBusy  = false;       // the Update button's download is running
+static volatile LONG g_updatePct = -1;   // its progress in percent (mctde only); -1 = none to show
+static std::wstring g_updateError;       // why it failed, when there is something specific to say
+static bool g_mctdeVisited = false;      // Update already opened the mctde download page this run
 static HWND g_lnkPractice = nullptr;   // shown instead of a label when the tool isn't bundled
 static HFONT g_linkFont   = nullptr;   // underlined font for the link
 static WNDPROC g_origStaticProc = nullptr;
@@ -399,6 +433,8 @@ static void ThemeDrawButton(LPDRAWITEMSTRUCT d) {
                        : ThText());
     HFONT of = (HFONT)SelectObject(d->hDC, g_uiFont);
     RECT tr = r; if (pressed) { tr.top++; }
+    // The Update button's longest label reaches the controller badge on the right: make room.
+    if (focused && g_xiConnected && d->CtlID == IDC_BTN_UPDATE) tr.right -= 24;
     DrawTextW(d->hDC, txt, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     SelectObject(d->hDC, of);
     if (focused && g_xiConnected) {
@@ -963,6 +999,9 @@ SoFreshDefaults=1
 // (an upgrade from an older release). Used to tell the player their settings were reset. A fresh
 // seed of a missing ini does not set this -- there were no settings to reset.
 static bool g_iniWasReset = false;
+// Set true when EnsureIniSeeded wrote the ini because there was none: a first run, with no earlier
+// version to have updated from.
+static bool g_iniFreshSeed = false;
 
 // Seed or reset mctde-link.ini to the full documented default.
 //   * Missing ini (first run, or the user deleted it): write the complete default silently.
@@ -974,6 +1013,7 @@ static bool g_iniWasReset = false;
 static void EnsureIniSeeded() {
     const std::wstring ini = PathIn(L"mctde-link.ini");
     if (!FileExists(ini)) {
+        g_iniFreshSeed = true;
         WriteFileUtf8(ini, kDefaultIni);
         return;
     }
@@ -3625,6 +3665,60 @@ static bool HttpsGet(const wchar_t* host, const wchar_t* path, std::string& out)
     return ok;
 }
 
+// GET an HTTPS URL straight into a file, for downloads too big to hold in memory (this is a 32-bit
+// process). `progress(got, total, ctx)` is called as data arrives; total is 0 when the server
+// sends no Content-Length. A partial file is deleted, and a download shorter than its
+// Content-Length counts as failed.
+typedef void (*DownloadProgress)(unsigned long long got, unsigned long long total, void* ctx);
+static bool HttpsGetToFile(const wchar_t* host, const wchar_t* path, const std::wstring& outFile,
+                           DownloadProgress progress, void* ctx) {
+    HINTERNET hS = WinHttpOpen(L"mctde-launcher/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                               WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hS) return false;
+    WinHttpSetTimeouts(hS, 5000, 8000, 10000, 30000);   // resolve/connect/send/receive
+    bool ok = false;
+    HINTERNET hC = WinHttpConnect(hS, host, INTERNET_DEFAULT_HTTPS_PORT, 0);
+    if (hC) {
+        HINTERNET hR = WinHttpOpenRequest(hC, L"GET", path, NULL, WINHTTP_NO_REFERER,
+                                          WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+        if (hR) {
+            DWORD status = 0, sz = sizeof(status);
+            if (WinHttpSendRequest(hR, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+                WinHttpReceiveResponse(hR, NULL) &&
+                WinHttpQueryHeaders(hR, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                    WINHTTP_HEADER_NAME_BY_INDEX, &status, &sz, WINHTTP_NO_HEADER_INDEX) &&
+                status == 200) {
+                unsigned long long total = 0, got = 0;
+                wchar_t len[32] = {0}; DWORD lenSz = sizeof(len);
+                if (WinHttpQueryHeaders(hR, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX,
+                                        len, &lenSz, WINHTTP_NO_HEADER_INDEX))
+                    total = _wcstoui64(len, nullptr, 10);
+                HANDLE f = CreateFileW(outFile.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                       FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (f != INVALID_HANDLE_VALUE) {
+                    std::vector<char> buf(256 * 1024);
+                    bool readOk = true;
+                    for (;;) {
+                        DWORD n = 0, wrote = 0;
+                        if (!WinHttpReadData(hR, buf.data(), (DWORD)buf.size(), &n)) { readOk = false; break; }
+                        if (n == 0) break;   // end of the body
+                        if (!WriteFile(f, buf.data(), n, &wrote, nullptr) || wrote != n) { readOk = false; break; }
+                        got += n;
+                        if (progress) progress(got, total, ctx);
+                    }
+                    CloseHandle(f);
+                    ok = readOk && got > 0 && (total == 0 || got == total);
+                    if (!ok) DeleteFileW(outFile.c_str());
+                }
+            }
+            WinHttpCloseHandle(hR);
+        }
+        WinHttpCloseHandle(hC);
+    }
+    WinHttpCloseHandle(hS);
+    return ok;
+}
+
 // Fetch the live changelogs from GitHub (per-file fallback to the embedded copy), then hand
 // them back to the window via WM_CHANGELOG_READY. Runs off the UI thread so the dialog opens
 // instantly and never blocks when offline.
@@ -3679,7 +3773,7 @@ static LRESULT CALLBACK ChangelogWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
         SendMessageW(ed, WM_SETFONT, (WPARAM)g_uiFont, TRUE);
         // Show the embedded copies instantly (also the offline fallback)...
         for (int i = 0; i < CL_TABS; ++i) g_clText[i] = ChangelogText(LoadTextResource(kChangelogs[i].res));
-        ChangelogSelectTab(hWnd, 0);
+        ChangelogSelectTab(hWnd, g_clTab);       // the tab OpenChangelog asked for
         // ...then refresh from GitHub in the background and swap them in if they arrive.
         HANDLE th = CreateThread(NULL, 0, ChangelogFetchThread, hWnd, 0, NULL);
         if (th) CloseHandle(th);
@@ -3714,7 +3808,8 @@ static LRESULT CALLBACK ChangelogWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
     return DefWindowProcW(hWnd, msg, wParam, lParam);
 }
 
-static void OpenChangelog(HWND owner) {
+static void OpenChangelog(HWND owner, int tab = 0) {
+    g_clTab = (tab >= 0 && tab < CL_TABS) ? tab : 0;
     static bool registered = false;
     if (!registered) {
         WNDCLASSW wc = {0};
@@ -4049,6 +4144,171 @@ static bool ExtractByName(const std::string& zip, const char* base, std::vector<
     return false;
 }
 
+// ---- whole-archive extraction from a zip file on disk (the mctde download, ~150 MB)
+// The zip is memory-mapped one entry at a time instead of read whole: this is a 32-bit process and
+// one entry of mctde alone is 127 MB unpacked.
+struct FileView {
+    void* base = nullptr;
+    const uint8_t* p = nullptr;
+    bool Open(HANDLE map, unsigned long long off, size_t len) {
+        Close();
+        SYSTEM_INFO si; GetSystemInfo(&si);
+        const unsigned long long start = off - off % si.dwAllocationGranularity;
+        base = MapViewOfFile(map, FILE_MAP_READ, (DWORD)(start >> 32), (DWORD)start, (size_t)(off - start) + len);
+        if (!base) return false;
+        p = (const uint8_t*)base + (size_t)(off - start);
+        return true;
+    }
+    void Close() { if (base) UnmapViewOfFile(base); base = nullptr; p = nullptr; }
+    ~FileView() { Close(); }
+};
+
+// An entry name as a safe relative path with '/' separators: no drive, no leading slash, no ".."
+// or empty parts. false for anything that could land outside the destination folder.
+static bool SafeRelPath(const std::string& name, std::string& rel) {
+    rel = name;
+    for (char& c : rel) if (c == '\\') c = '/';
+    if (rel.empty() || rel[0] == '/' || rel.find(':') != std::string::npos) return false;
+    size_t i = 0;
+    while (i < rel.size()) {
+        size_t j = rel.find('/', i);
+        if (j == std::string::npos) j = rel.size();
+        const std::string part = rel.substr(i, j - i);
+        if (part == ".." || part == "." || (part.empty() && j != rel.size())) return false;
+        i = j + 1;
+    }
+    return true;
+}
+
+static void MakeDirsFor(const std::wstring& file) {   // every folder on the way to `file`
+    for (size_t i = 0; i < file.size(); ++i)
+        if ((file[i] == L'\\' || file[i] == L'/') && i > 0 && file[i - 1] != L':')
+            CreateDirectoryW(file.substr(0, i).c_str(), nullptr);
+}
+
+// Extract every file of the zip at `zipPath`. `target(rel)` gives the full path an entry is
+// written to, or "" to leave that entry out. Each file is checked against its CRC-32 and size
+// before it replaces what is on disk (written beside it, then moved over it), so a damaged
+// download or an interrupted run never leaves a half-written file. Stops at the first failure
+// with `err` saying what went wrong. `progress(done, total)` counts unpacked bytes.
+static bool ExtractAll(const std::wstring& zipPath,
+                       const std::function<std::wstring(const std::string&)>& target,
+                       const std::function<void(unsigned long long, unsigned long long)>& progress,
+                       std::wstring& err) {
+    struct Handles {
+        HANDLE f = INVALID_HANDLE_VALUE, map = nullptr;
+        ~Handles() { if (map) CloseHandle(map); if (f != INVALID_HANDLE_VALUE) CloseHandle(f); }
+    } h;
+    const wchar_t* damaged = L"The download is damaged or incomplete.";
+    h.f = CreateFileW(zipPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                      FILE_ATTRIBUTE_NORMAL, nullptr);
+    LARGE_INTEGER fsz; fsz.QuadPart = 0;
+    if (h.f == INVALID_HANDLE_VALUE || !GetFileSizeEx(h.f, &fsz) || fsz.QuadPart < 22) { err = damaged; return false; }
+    const unsigned long long n = (unsigned long long)fsz.QuadPart;
+    h.map = CreateFileMappingW(h.f, nullptr, PAGE_READONLY, 0, 0, nullptr);
+    if (!h.map) { err = damaged; return false; }
+
+    // End-of-central-directory record, then the central directory itself (copied out).
+    std::vector<uint8_t> cd;
+    uint16_t entries = 0;
+    {
+        const size_t tailLen = (size_t)(n < 65557 ? n : 65557);
+        FileView tail;
+        if (!tail.Open(h.map, n - tailLen, tailLen)) { err = damaged; return false; }
+        size_t eocd = std::string::npos;
+        for (size_t i = tailLen - 22 + 1; i-- > 0;)
+            if (U32(tail.p + i) == 0x06054b50) { eocd = i; break; }
+        if (eocd == std::string::npos) { err = damaged; return false; }
+        entries = U16(tail.p + eocd + 10);
+        const unsigned long long cdSize = U32(tail.p + eocd + 12), cdOff = U32(tail.p + eocd + 16);
+        if (entries == 0 || cdSize < 46 || cdOff + cdSize > n) { err = damaged; return false; }
+        FileView v;
+        if (!v.Open(h.map, cdOff, (size_t)cdSize)) { err = damaged; return false; }
+        cd.assign(v.p, v.p + (size_t)cdSize);
+    }
+
+    struct Entry { std::string rel; uint16_t method, flags; uint32_t crc, csize, usize; unsigned long long local; };
+    std::vector<Entry> list;
+    unsigned long long total = 0, done = 0;
+    for (size_t p = 0, e = 0; e < entries; ++e) {
+        if (p + 46 > cd.size() || U32(&cd[p]) != 0x02014b50) { err = damaged; return false; }
+        Entry en;
+        en.flags = U16(&cd[p + 8]); en.method = U16(&cd[p + 10]);
+        en.crc = U32(&cd[p + 16]); en.csize = U32(&cd[p + 20]); en.usize = U32(&cd[p + 24]);
+        const uint16_t nameLen = U16(&cd[p + 28]), extraLen = U16(&cd[p + 30]), commentLen = U16(&cd[p + 32]);
+        en.local = U32(&cd[p + 42]);
+        if (p + 46 + nameLen > cd.size()) { err = damaged; return false; }
+        const std::string name((const char*)&cd[p + 46], nameLen);
+        p += 46 + (size_t)nameLen + extraLen + commentLen;
+        if (name.empty() || name.back() == '/' || name.back() == '\\') continue;   // a folder
+        if (!SafeRelPath(name, en.rel)) { err = L"The download holds an unsafe file path."; return false; }
+        if ((en.flags & 1) || (en.method != 0 && en.method != 8) || en.usize > (uint32_t)256 * 1024 * 1024) {
+            err = damaged; return false;
+        }
+        total += en.usize;
+        list.push_back(en);
+    }
+    if (list.empty()) { err = damaged; return false; }
+
+    std::vector<uint8_t> out;
+    for (const Entry& en : list) {
+        const std::wstring dest = target(en.rel);
+        if (dest.empty()) { done += en.usize; if (progress) progress(done, total); continue; }
+        const std::wstring shown = Utf8ToWide(en.rel);
+
+        FileView lh;
+        if (en.local + 30 > n || !lh.Open(h.map, en.local, 30) || U32(lh.p) != 0x04034b50) { err = damaged; return false; }
+        const unsigned long long data = en.local + 30 + U16(lh.p + 26) + U16(lh.p + 28);
+        lh.Close();
+        if (data + en.csize > n) { err = damaged; return false; }
+
+        out.clear();
+        if (en.csize > 0) {
+            FileView v;
+            if (!v.Open(h.map, data, en.csize)) { err = L"Ran out of memory unpacking " + shown + L"."; return false; }
+            try {
+                out.reserve(en.usize);
+                if (en.method == 0) out.assign(v.p, v.p + en.csize);
+                else { Inflater inf(v.p, en.csize, out); if (!inf.Run()) { err = damaged; return false; } }
+            } catch (const std::bad_alloc&) {
+                err = L"Ran out of memory unpacking " + shown + L"."; return false;
+            }
+        }
+        if (out.size() != en.usize || Crc32(out.data(), out.size()) != en.crc) { err = damaged; return false; }
+
+        MakeDirsFor(dest);
+        const std::wstring tmp = dest + L".mctde-new";
+        bool wrote = false;
+        HANDLE o = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (o != INVALID_HANDLE_VALUE) {
+            wrote = true;
+            for (size_t off = 0; wrote && off < out.size();) {
+                const DWORD chunk = (DWORD)((out.size() - off) < (size_t)(4 * 1024 * 1024) ? (out.size() - off) : (size_t)(4 * 1024 * 1024));
+                DWORD w = 0;
+                if (!WriteFile(o, out.data() + off, chunk, &w, nullptr) || w != chunk) wrote = false;
+                off += chunk;
+            }
+            CloseHandle(o);
+        }
+        if (!wrote) {
+            DeleteFileW(tmp.c_str());
+            err = L"Could not write " + shown + L". Is the disk full?";
+            return false;
+        }
+        const DWORD attr = GetFileAttributesW(dest.c_str());   // a read-only original can't be replaced
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_READONLY))
+            SetFileAttributesW(dest.c_str(), attr & ~FILE_ATTRIBUTE_READONLY);
+        if (!MoveFileExW(tmp.c_str(), dest.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            DeleteFileW(tmp.c_str());
+            err = L"Could not replace " + shown + L". Close Dark Souls (and anything else using the game's files), then try again.";
+            return false;
+        }
+        done += en.usize;
+        if (progress) progress(done, total);
+    }
+    return true;
+}
+
 } // namespace minizip
 
 // Replace the installed d3d9.dll with the latest mctde-Link release build. Releases ship it inside
@@ -4130,15 +4390,207 @@ static void SetClockLabel() {
     SetWindowTextW(g_lblClock, s.c_str());
 }
 
-static void SetVersionLabel(HWND hWnd) {
-    std::string link = LinkInstalledVersion(); if (link.empty()) link = "?";
-    std::string s = std::string("Launcher ") + LAUNCHER_VERSION + "      Link " + link;
-    if (!g_latestLauncher.empty() && CmpVer(g_latestLauncher, LAUNCHER_VERSION) > 0) s += "   (update available)";
-    else if (!g_latestLink.empty() && link != "?" && CmpVer(g_latestLink, link) > 0) s += "   (update available)";
-    std::wstring w(s.begin(), s.end());
-    if (g_lblVersion) SetWindowTextW(g_lblVersion, w.c_str());
+// ---- which mctde is installed: what mctde-version.txt says, or the last version from before
+// that file existed.
+// A first line that is a word instead of a version (say "dev") marks a copy that is being worked
+// on: the launcher shows that word, never calls mctde out of date there, and so never offers to
+// replace the mod's files with the released ones.
+static std::string MctdeInstalledVersion(bool* own = nullptr) {
+    if (own) *own = false;
+    std::ifstream in(PathIn(MCTDE_VERSION_FILE).c_str());
+    std::string v;
+    if (in.is_open()) std::getline(in, v);
+    while (!v.empty() && (v.back() == '\r' || v.back() == ' ' || v.back() == '\t')) v.pop_back();
+    if (v.empty() || v.size() > 16) return MCTDE_UNMARKED_VERSION;
+    if (isdigit((unsigned char)v[0]) && v.find_first_not_of("0123456789.") == std::string::npos) return v;
+    for (char c : v) if (!isalnum((unsigned char)c) && c != '.' && c != '-' && c != '_') return MCTDE_UNMARKED_VERSION;
+    if (own) *own = true;
+    return v;
 }
 
+// ---- what is out of date, going by latest.txt (nothing is, until the update thread has read it)
+struct UpdateNeeds {
+    bool link, launcher, mctde;
+    bool mctdeHere;   // ...and this launcher's download link holds a newer mctde than the installed one
+};
+static UpdateNeeds CurrentNeeds() {
+    bool ownMctde = false;   // a copy being worked on: never out of date
+    const std::string link = LinkInstalledVersion(), mctde = MctdeInstalledVersion(&ownMctde);
+    UpdateNeeds n;
+    n.link     = !g_latestLink.empty() && !link.empty() && CmpVer(g_latestLink, link) > 0;
+    n.launcher = !g_latestLauncher.empty() && CmpVer(g_latestLauncher, LAUNCHER_VERSION) > 0;
+    n.mctde    = !ownMctde && !g_latestMctde.empty() && CmpVer(g_latestMctde, mctde) > 0;
+    // A launcher that is itself out of date may carry an old link: then the launcher is updated
+    // first, and the new one fetches mctde.
+    n.mctdeHere = n.mctde && CmpVer(MCTDE_VERSION, mctde) > 0;
+    return n;
+}
+
+// ---- the version line: "Launcher 0.7.2   Link 0.4.15   mctde 0.88", under the date/time.
+// An entry that is out of date gets an exclamation mark and turns into a link: to its source on
+// GitHub, or for mctde to its NexusMods page. Painted by hand (each entry has its own colour and
+// hit box) over the matching slice of the banner.
+struct VerItem { std::wstring text; bool outdated; const wchar_t* url; RECT hit; };
+static VerItem g_verItems[3];
+static const int VER_ITEM_GAP = 14;
+
+static void BuildVersionItems() {
+    const UpdateNeeds n = CurrentNeeds();
+    std::string link = LinkInstalledVersion(); if (link.empty()) link = "?";
+    const std::string text[3] = { std::string("Launcher ") + LAUNCHER_VERSION, "Link " + link,
+                                  "mctde " + MctdeInstalledVersion() };
+    const bool outdated[3] = { n.launcher, n.link, n.mctde };
+    const wchar_t* const url[3] = { LAUNCHER_SOURCE_URL, LINK_SOURCE_URL, MCTDE_NEXUS_URL };
+    for (int i = 0; i < 3; ++i) {
+        g_verItems[i].text.assign(text[i].begin(), text[i].end());
+        g_verItems[i].outdated = outdated[i];
+        g_verItems[i].url = url[i];
+        SetRectEmpty(&g_verItems[i].hit);   // set when painted
+    }
+}
+
+static void PaintVersionLine(HWND h, HDC dc) {
+    RECT rc; GetClientRect(h, &rc);
+    if (BgActive(g_hMain)) PaintBgSlice(h, dc, rc.right, rc.bottom);
+    else { HBRUSH b = CreateSolidBrush(ThBg()); FillRect(dc, &rc, b); DeleteObject(b); }
+    SetBkMode(dc, TRANSPARENT);
+    const UINT fmt = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
+    HFONT of = (HFONT)SelectObject(dc, g_uiFont);
+    int x = 0;
+    for (VerItem& it : g_verItems) {
+        SelectObject(dc, it.outdated ? g_linkFont : g_uiFont);
+        SetTextColor(dc, !it.outdated ? ThText() : g_dark ? RGB(90, 160, 250) : RGB(0, 90, 200));
+        SIZE ts = {0, 0}; GetTextExtentPoint32W(dc, it.text.c_str(), (int)it.text.size(), &ts);
+        RECT tr = { x, 0, x + ts.cx, rc.bottom };
+        DrawTextW(dc, it.text.c_str(), (int)it.text.size(), &tr, fmt);
+        int right = tr.right;
+        if (it.outdated) {                       // the mark: bold, in a warning colour, not underlined
+            SelectObject(dc, g_hdrFont);
+            SetTextColor(dc, g_dark ? RGB(255, 170, 60) : RGB(196, 72, 0));
+            SIZE es = {0, 0}; GetTextExtentPoint32W(dc, L"!", 1, &es);
+            RECT er = { right + 3, 0, right + 3 + es.cx, rc.bottom };
+            DrawTextW(dc, L"!", 1, &er, fmt);
+            right = er.right;
+            SetRect(&it.hit, x, 0, right, rc.bottom);
+        } else {
+            SetRectEmpty(&it.hit);               // an up-to-date entry is plain text
+        }
+        x = right + VER_ITEM_GAP;
+    }
+    SelectObject(dc, of);
+}
+
+// Index of the out-of-date entry under a client point, or -1.
+static int VersionItemAt(POINT pt) {
+    for (int i = 0; i < 3; ++i)
+        if (g_verItems[i].outdated && PtInRect(&g_verItems[i].hit, pt)) return i;
+    return -1;
+}
+
+static void CancelAutoPlay();   // defined with Auto-Play below
+static LRESULT CALLBACK VersionLineProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    switch (m) {
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {   // double-buffered, like the toggles
+        PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps);
+        RECT rc; GetClientRect(h, &rc);
+        HDC mem = CreateCompatibleDC(dc);
+        HBITMAP bmp = CreateCompatibleBitmap(dc, rc.right, rc.bottom);
+        HGDIOBJ ob = SelectObject(mem, bmp);
+        PaintVersionLine(h, mem);
+        BitBlt(dc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, ob); DeleteObject(bmp); DeleteDC(mem);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    case WM_SETCURSOR: {
+        POINT pt; GetCursorPos(&pt); ScreenToClient(h, &pt);
+        if (VersionItemAt(pt) >= 0) { SetCursor(LoadCursorW(nullptr, IDC_HAND)); return TRUE; }
+        break;
+    }
+    case WM_LBUTTONDOWN:
+        CancelAutoPlay();   // a click anywhere stops the auto-launch countdown
+        return 0;
+    case WM_LBUTTONUP: {
+        POINT pt = { (short)LOWORD(l), (short)HIWORD(l) };
+        int i = VersionItemAt(pt);
+        if (i >= 0) ShellExecuteW(GetParent(h), L"open", g_verItems[i].url, nullptr, nullptr, SW_SHOWNORMAL);
+        return 0;
+    }
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+static HWND CreateVersionLine(HWND parent, int x, int y, int w, int hgt) {
+    static bool registered = false;
+    if (!registered) {
+        WNDCLASSW wc = {0};
+        wc.lpfnWndProc = VersionLineProc;
+        wc.hInstance = g_inst;
+        wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+        wc.lpszClassName = L"mctdeVersionLine";
+        RegisterClassW(&wc);
+        registered = true;
+    }
+    return CreateWindowW(L"mctdeVersionLine", L"", WS_CHILD | WS_VISIBLE, x, y, w, hgt,
+                         parent, nullptr, g_inst, nullptr);
+}
+
+// ---- the Update button
+// With Auto-Update off nothing updates by itself, so when something is out of date the Auto-Update
+// toggle gives its place to a button: "Update Link" / "Update Launcher" / "Update mctde", or
+// "Update All" for more than one. The toggle comes back once nothing is left to update. mctde is
+// downloaded from the project's R2 bucket (MCTDE_MOD_HOST/PATH). Should this launcher's link not
+// hold the newest mctde and the launcher itself be current (a release out of step), the button
+// opens mctde's NexusMods page instead; after that mctde stops counting for this run, so the
+// toggle stays reachable, and only its link in the version line remains.
+static void RefreshUpdateButton() {
+    if (!g_btnUpdate || !g_chkAutoUpdate) return;
+    const UpdateNeeds n = CurrentNeeds();
+    const bool mctde = n.mctde && (n.mctdeHere || n.launcher || !g_mctdeVisited);
+    const int count = (n.link ? 1 : 0) + (n.launcher ? 1 : 0) + (mctde ? 1 : 0);
+    const bool show = g_updateBusy || (!AutoUpdateEnabled() && count > 0);
+    wchar_t busy[32];
+    const LONG pct = g_updatePct;
+    if (pct >= 0) wsprintfW(busy, L"Updating %d%%", (int)pct); else lstrcpyW(busy, L"Updating...");
+    const wchar_t* label = g_updateBusy ? busy : count > 1 ? L"Update All"
+                         : n.link ? L"Update Link" : n.launcher ? L"Update Launcher" : L"Update mctde";
+    // WS_VISIBLE, not IsWindowVisible: that is false for every child until the main window shows.
+    const bool shown = (GetWindowLongW(g_btnUpdate, GWL_STYLE) & WS_VISIBLE) != 0;
+    wchar_t cur[32] = {0}; GetWindowTextW(g_btnUpdate, cur, 32);
+    if (show == shown && (!show || wcscmp(cur, label) == 0)) return;
+    if (show) SetWindowTextW(g_btnUpdate, label);
+    if (show == shown) { InvalidateRect(g_btnUpdate, nullptr, FALSE); return; }   // new label only
+    if (show != shown) {
+        HWND from = show ? g_chkAutoUpdate : g_btnUpdate, to = show ? g_btnUpdate : g_chkAutoUpdate;
+        const bool hadFocus = (GetFocus() == from);
+        ShowWindow(from, SW_HIDE);
+        ShowWindow(to, SW_SHOW);
+        if (hadFocus) SetFocus(to);
+        RepaintOverBg(from);   // the two don't cover the same pixels: clear what the old one leaves
+    }
+    RepaintOverBg(g_btnUpdate);
+    InvalidateRect(show ? g_btnUpdate : g_chkAutoUpdate, nullptr, TRUE);
+}
+
+static void SetVersionLabel(HWND hWnd) {
+    BuildVersionItems();
+    if (g_lblVersion) InvalidateRect(g_lblVersion, nullptr, FALSE);
+    RefreshUpdateButton();
+}
+
+// latest.txt on mctde-Link's main branch: the newest version of every component.
+static bool FetchLatestManifest(std::string& manifest) {
+#ifdef MCTDE_TEST_MANIFEST   // test builds only: MCTDE_TEST_MANIFEST=<file> stands in for latest.txt
+    wchar_t path[MAX_PATH] = {0};
+    if (GetEnvironmentVariableW(L"MCTDE_TEST_MANIFEST", path, MAX_PATH) > 0) {
+        std::ifstream in(path, std::ios::binary);
+        if (!in.is_open()) return false;
+        manifest.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        return !manifest.empty();
+    }
+#endif
+    return HttpsGet(L"raw.githubusercontent.com", L"/McRoodyPoo/mctde-Link/main/latest.txt", manifest);
+}
 // Background: read latest.txt, refresh the version label, and (if Auto-Update is on) update
 // mctde-Link and/or the launcher when out of date.
 static DWORD WINAPI UpdateThread(LPVOID param) {
@@ -4152,10 +4604,11 @@ static DWORD WINAPI UpdateThread(LPVOID param) {
         PostMessageW(main, WM_VERSIONS_READY, 0, 0);
 
     std::string manifest;
-    if (!HttpsGet(L"raw.githubusercontent.com", L"/McRoodyPoo/mctde-Link/main/latest.txt", manifest))
+    if (!FetchLatestManifest(manifest))
         return 0;
     g_latestLink = ParseKv(manifest, "mctde-link");
     g_latestLauncher = ParseKv(manifest, "mctde-launcher");
+    g_latestMctde = ParseKv(manifest, "mctde");
     if (IsWindow(main)) PostMessageW(main, WM_VERSIONS_READY, 0, 0);
 
     wchar_t skip[8] = {0};
@@ -4180,15 +4633,141 @@ static DWORD WINAPI LinkUpdateThread(LPVOID param) {
     HWND main = (HWND)param;
     if (g_latestLink.empty()) {
         std::string manifest;
-        if (HttpsGet(L"raw.githubusercontent.com", L"/McRoodyPoo/mctde-Link/main/latest.txt", manifest)) {
+        if (FetchLatestManifest(manifest)) {
             g_latestLink = ParseKv(manifest, "mctde-link");
             g_latestLauncher = ParseKv(manifest, "mctde-launcher");
+            g_latestMctde = ParseKv(manifest, "mctde");
         }
     }
     std::string instLink = LinkInstalledVersion();
     bool linkOut = !g_latestLink.empty() && !instLink.empty() && CmpVer(g_latestLink, instLink) > 0;
     if (linkOut && UpdateLink() && IsWindow(main)) PostMessageW(main, WM_VERSIONS_READY, 0, 0);
     return 0;
+}
+
+// ---- mctde update: download the mod zip from the R2 bucket and unpack it over the game folder,
+// the way mctde-Installer installs it (the zip is laid out relative to the game exe).
+// Left alone when already there, because they are the player's own:
+//   DSfix.ini, DSfixKeys.ini  their DSFix settings and key bindings (the installer keeps DSfix.ini too)
+//   DSCM.exe                  it updates itself in place; the zip's copy would be a step back
+// DSFix switched off with the launcher's toggle stays off: its DINPUT8.dll is parked as
+// dinput8.dll.off, and the new one goes to that name.
+static std::wstring MctdeTarget(const std::string& rel) {
+    std::string low = rel;
+    for (char& c : low) c = (char)tolower((unsigned char)c);
+    std::wstring w = Utf8ToWide(rel);
+    for (wchar_t& c : w) if (c == L'/') c = L'\\';
+    const std::wstring dest = PathIn(w.c_str());
+    if ((low == "dsfix.ini" || low == "dsfixkeys.ini" || low == "dscm.exe") && FileExists(dest))
+        return L"";
+    if (low == "dinput8.dll" && !FileExists(dest) && FileExists(PathIn(L"dinput8.dll.off")))
+        return PathIn(L"dinput8.dll.off");
+    return dest;
+}
+
+struct MctdeProgress { HWND main; int from, to; LONG last; };
+static void MctdeReport(MctdeProgress& p, unsigned long long done, unsigned long long total) {
+    if (!total) return;
+    const LONG pct = p.from + (LONG)((p.to - p.from) * (done > total ? total : done) / total);
+    if (pct == p.last) return;
+    p.last = pct;
+    g_updatePct = pct;
+    if (IsWindow(p.main)) PostMessageW(p.main, WM_UPDATE_PROGRESS, 0, 0);
+}
+static void MctdeDownloadProgress(unsigned long long got, unsigned long long total, void* ctx) {
+    MctdeReport(*(MctdeProgress*)ctx, got, total);
+}
+
+static bool GameRunning();   // defined with the DSCM helpers below
+static bool UpdateMctde(HWND main, std::wstring& err) {
+    const wchar_t* path = MCTDE_MOD_PATH;
+#ifdef MCTDE_TEST_MANIFEST   // test builds only: MCTDE_TEST_MOD_PATH=<path on the bucket> to rehearse a failed download
+    wchar_t testPath[260] = {0};
+    if (GetEnvironmentVariableW(L"MCTDE_TEST_MOD_PATH", testPath, 260) > 0) path = testPath;
+    wchar_t ignoreGame[4] = {0};   // ...and MCTDE_TEST_IGNORE_GAME=1 to test in a scratch folder while the game is open elsewhere
+    const bool checkGame = GetEnvironmentVariableW(L"MCTDE_TEST_IGNORE_GAME", ignoreGame, 4) == 0;
+#else
+    const bool checkGame = true;
+#endif
+    if (checkGame && GameRunning()) {
+        err = L"Dark Souls is running. Close it, then update mctde.";
+        return false;
+    }
+    const std::wstring zip = PathIn(L"_mctde_mod.zip");   // mctde-Installer's name for the same download
+    MctdeProgress dl = { main, 0, 60, -1 };
+    bool got = false;
+#ifdef MCTDE_TEST_MANIFEST   // ...and MCTDE_TEST_LOCAL_ZIP=<file> to unpack a prepared (say, damaged) zip instead of downloading
+    wchar_t localZip[MAX_PATH] = {0};
+    if (GetEnvironmentVariableW(L"MCTDE_TEST_LOCAL_ZIP", localZip, MAX_PATH) > 0)
+        got = CopyFileW(localZip, zip.c_str(), FALSE) != 0;
+#endif
+    for (int attempt = 0; attempt < 3 && !got; ++attempt) {
+        if (attempt) Sleep(2000 * attempt);
+        got = HttpsGetToFile(MCTDE_MOD_HOST, path, zip, MctdeDownloadProgress, &dl);
+    }
+    if (!got) {
+        err = L"mctde could not be downloaded. Check your connection and that there is about 400 MB "
+              L"of free space, then try again.";
+        return false;
+    }
+    MctdeProgress ex = { main, 60, 100, -1 };
+    const bool ok = minizip::ExtractAll(zip, MctdeTarget,
+        [&](unsigned long long done, unsigned long long total) { MctdeReport(ex, done, total); }, err);
+    DeleteFileW(zip.c_str());
+    if (!ok) {
+        err = L"mctde could not be fully updated.\n\n" + err + L"\n\nPress Update again to finish it.";
+        return false;
+    }
+    std::ofstream v(PathIn(MCTDE_VERSION_FILE).c_str(), std::ios::trunc);
+    v << MCTDE_VERSION << "\n";
+    v.close();
+    if (!v.good()) {
+        err = L"mctde was updated, but " MCTDE_VERSION_FILE L" could not be written, so it will still show as out of date.";
+        return false;
+    }
+    return true;
+}
+
+// The Update button's work, off the UI thread: mctde-Link first, then mctde, then the launcher
+// itself (which relaunches and never returns when it works). Reports back with WM_UPDATE_DONE;
+// wParam 1 = all of it went through. g_updateError says more when there is more to say.
+static bool g_updateMctdeToo = false;   // the player agreed to have mctde's files replaced
+static DWORD WINAPI ManualUpdateThread(LPVOID param) {
+    HWND main = (HWND)param;
+    const UpdateNeeds n = CurrentNeeds();
+    bool ok = true;
+    if (n.link && !UpdateLink()) ok = false;
+    if (n.mctdeHere && g_updateMctdeToo && !UpdateMctde(main, g_updateError)) ok = false;
+    g_updatePct = -1;
+    if (n.launcher) { UpdateLauncherAndRelaunch(); ok = false; }   // back here = it failed
+    if (IsWindow(main)) PostMessageW(main, WM_UPDATE_DONE, ok ? 1 : 0, 0);
+    return 0;
+}
+
+// ---- Changelog after an update
+// The first time the launcher opens after it or mctde-Link moved to a newer version, open the
+// Changelog on that component's tab. Whether Auto-Update or the Update button did it makes no
+// difference: [Launcher] LastSeenLauncher / LastSeenLink remember what was installed last time.
+// A launcher from before this existed left no LastSeenLauncher, which also counts as "updated";
+// a first run on a freshly written ini doesn't.
+static void ShowChangelogIfUpdated(HWND hWnd) {
+    const std::wstring ini = PathIn(L"mctde-link.ini");
+    auto seen = [&](const wchar_t* key) {
+        wchar_t b[32] = {0};
+        GetPrivateProfileStringW(L"Launcher", key, L"", b, 32, ini.c_str());
+        std::wstring w(b);
+        return std::string(w.begin(), w.end());
+    };
+    auto remember = [&](const wchar_t* key, const std::string& v) {
+        WritePrivateProfileStringW(L"Launcher", key, std::wstring(v.begin(), v.end()).c_str(), ini.c_str());
+    };
+    const std::string link = LinkInstalledVersion();
+    const std::string seenLauncher = seen(L"LastSeenLauncher"), seenLink = seen(L"LastSeenLink");
+    const bool launcherUp = seenLauncher.empty() ? !g_iniFreshSeed : CmpVer(LAUNCHER_VERSION, seenLauncher) > 0;
+    const bool linkUp = !seenLink.empty() && !link.empty() && CmpVer(link, seenLink) > 0;
+    if (seenLauncher != LAUNCHER_VERSION) remember(L"LastSeenLauncher", LAUNCHER_VERSION);
+    if (!link.empty() && seenLink != link) remember(L"LastSeenLink", link);
+    if (launcherUp || linkUp) OpenChangelog(hWnd, launcherUp ? 0 : 1);   // tab 0 Launcher, 1 Link
 }
 
 // ------------------------------------------------------------ DSCM (Dark Souls Connectivity Mod / DaS-PC-MPChan)
@@ -4310,6 +4889,15 @@ static void RefreshDscmRow(HWND hWnd) {
     SendMessageW(g_chkDscm, BM_SETCHECK,
         (g_dscmReady && AutoLaunchDscmEnabled()) ? BST_CHECKED : BST_UNCHECKED, 0);
     if (g_dscmReady != was) RepaintOverBg(g_chkDscm);
+}
+
+// Closing while the Update button's download is still being installed stops it partway (each file
+// is replaced whole, and Update finishes the job next time): ask first.
+static bool OkToLeaveUpdate(HWND hWnd) {
+    if (!g_updateBusy) return true;
+    return MessageBoxW(hWnd, L"An update is still being installed.\n\nExit anyway? You can finish it "
+                             L"later with the Update button.",
+                       L"Update", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
 }
 
 static void ApplyAnd(HWND hWnd, bool launch) {
@@ -4543,13 +5131,16 @@ static const NavNode kMainNav[] = {
 static void XiMainNav(int dir) {   // 0 up, 1 down, 2 left, 3 right
     HWND f = GetFocus();
     int cur = f ? GetDlgCtrlID(f) : 0;
+    // The Update button stands in for the Auto-Update toggle: same spot in the map.
+    const bool updShown = g_btnUpdate && IsWindowVisible(g_btnUpdate);
+    if (cur == IDC_BTN_UPDATE) cur = IDC_CHK_AUTOUPDATE;
     for (int guard = 0; guard < 16; ++guard) {
         const NavNode* node = nullptr;
         for (const NavNode& n : kMainNav) if (n.id == cur) { node = &n; break; }
         if (!node) { HWND h = GetDlgItem(g_hMain, IDC_BTN_PLAY); if (h) SetFocus(h); return; }  // reset to Play
         int next = (dir == 0) ? node->up : (dir == 1) ? node->down : (dir == 2) ? node->left : node->right;
         if (!next) return;                       // edge of the map in this direction -> stay put
-        HWND h = GetDlgItem(g_hMain, next);
+        HWND h = GetDlgItem(g_hMain, (next == IDC_CHK_AUTOUPDATE && updShown) ? IDC_BTN_UPDATE : next);
         if (h && IsWindowVisible(h) && IsWindowEnabled(h)) { SetFocus(h); return; }
         cur = next;                              // skip a hidden/disabled control, keep walking
     }
@@ -4743,9 +5334,7 @@ static LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
             hWnd, nullptr, g_inst, nullptr);
         // Version line, just under the date/time. Paints transparently over the banner
         // with the theme text colour, same as the date/time line.
-        g_lblVersion = CreateWindowW(L"STATIC", L"",
-            WS_CHILD | WS_VISIBLE | SS_LEFT, 14, 28, 300, 16,
-            hWnd, nullptr, g_inst, nullptr);
+        g_lblVersion = CreateVersionLine(hWnd, 14, 27, 330, 18);
         // Auto-Update checkbox, left-aligned with the PLAY button below it.
         g_chkAutoUpdate = CreateWindowW(L"BUTTON", L"Auto-Update",
             WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 404, 262, 120, TOGGLE_ROW_H,
@@ -4792,6 +5381,12 @@ static LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
             int wP = xU - 4 - xP;
             SetWindowPos(g_chkAutoUpdate, nullptr, xU, 262, wU, TOGGLE_ROW_H, SWP_NOZORDER);
             SetWindowPos(g_chkAutoPlay,   nullptr, xP, 262, wP, TOGGLE_ROW_H, SWP_NOZORDER);
+            // The Update button takes the Auto-Update toggle's place when Auto-Update is off and
+            // something is out of date (RefreshUpdateButton). Created hidden, over the same spot.
+            g_btnUpdate = CreateWindowW(L"BUTTON", L"Update All",
+                WS_CHILD | BS_PUSHBUTTON | BS_OWNERDRAW, xU, 261, 520 - xU, 28,
+                hWnd, (HMENU)IDC_BTN_UPDATE, g_inst, nullptr);
+            SendMessageW(g_btnUpdate, WM_SETFONT, (WPARAM)g_uiFont, TRUE);
         }
 
         SendMessageW(g_chkAutoUpdate, BM_SETCHECK, AutoUpdateEnabled() ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -4884,8 +5479,21 @@ static LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
         return 0;
     }
     case WM_VERSIONS_READY:
+        SetVersionLabel(hWnd);         // also swaps the Auto-Update toggle / Update button
+        return 0;
+    case WM_UPDATE_PROGRESS:           // the Update button's percentage moved
+        RefreshUpdateButton();
+        return 0;
+    case WM_UPDATE_DONE:               // the Update button's download finished (wParam 1 = worked)
+        g_updateBusy = false;
+        g_updatePct = -1;
+        EnableWindow(g_btnPlay, TRUE);
         SetVersionLabel(hWnd);
-        RepaintOverBg(g_lblVersion);   // clear any ghost of the old (shorter) version text
+        if (!wParam)
+            MessageBoxW(hWnd, !g_updateError.empty() ? g_updateError.c_str()
+                              : L"The update couldn't be installed.\n\nCheck your connection, close "
+                                L"Dark Souls if it's running, and try again.",
+                        L"Update", MB_OK | MB_ICONWARNING);
         return 0;
     case WM_COMMAND: {
         bool wasCountingDown = g_autoActive;   // if the PLAY button was showing "STOP (n)"
@@ -4902,8 +5510,11 @@ static LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
         case IDC_BTN_CHANGELOG: OpenChangelog(hWnd);   return 0;
         case IDC_BTN_PLAY:
             if (wasCountingDown) return 0;     // it was STOP: countdown cancelled, don't launch
+            if (g_updateBusy) return 0;        // files are being replaced (a controller's A still reaches a greyed-out PLAY)
             ApplyAnd(hWnd, true);  return 0;
-        case IDC_BTN_EXIT:      ApplyAnd(hWnd, false); return 0;
+        case IDC_BTN_EXIT:
+            if (!OkToLeaveUpdate(hWnd)) return 0;
+            ApplyAnd(hWnd, false); return 0;
         case IDC_CHK_AUTOUPDATE:
             // Persist the toggle immediately, and on enable kick a background mctde-Link update so
             // ticking the box updates Link right away instead of waiting for the next launch.
@@ -4912,7 +5523,42 @@ static LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
                 HANDLE t = CreateThread(nullptr, 0, LinkUpdateThread, hWnd, 0, nullptr);
                 if (t) CloseHandle(t);
             }
+            RefreshUpdateButton();   // switched off with something out of date: the button takes over
             return 0;
+        case IDC_BTN_UPDATE: {
+            if (g_updateBusy) return 0;
+            const UpdateNeeds n = CurrentNeeds();
+            if (n.mctde && !n.mctdeHere && !n.launcher && !g_mctdeVisited) {
+                // This launcher is current, yet its link doesn't hold the newest mctde (a release
+                // out of step): the NexusMods page is the way to get it.
+                ShellExecuteW(hWnd, L"open", MCTDE_NEXUS_URL, nullptr, nullptr, SW_SHOWNORMAL);
+                g_mctdeVisited = true;
+            }
+            // mctde replaces the mod's files in this folder: never without a clear yes. Saying no
+            // still lets the rest (Link, the launcher) go ahead.
+            g_updateMctdeToo = false;
+            if (n.mctdeHere) {
+                std::wstring q = L"Update mctde to " + Utf8ToWide(MCTDE_VERSION) +
+                    L"?\n\nThis downloads mctde (about 150 MB) and replaces the mod's files in this "
+                    L"folder with the released ones:\n\n" + g_dir +
+                    L"\n\nAny changes you made to those files yourself will be lost. Your DSFix "
+                    L"settings and key bindings are kept.";
+                g_updateMctdeToo = MessageBoxW(hWnd, q.c_str(), L"Update mctde",
+                                               MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
+                if (!g_updateMctdeToo && !n.link && !n.launcher) return 0;
+            }
+            if (n.link || n.launcher || g_updateMctdeToo) {
+                g_updateBusy = true;
+                g_updatePct = -1;
+                g_updateError.clear();
+                EnableWindow(g_btnPlay, FALSE);   // no starting the game while its files are replaced
+                HANDLE t = CreateThread(nullptr, 0, ManualUpdateThread, hWnd, 0, nullptr);
+                if (t) CloseHandle(t);
+                else { g_updateBusy = false; EnableWindow(g_btnPlay, TRUE); }
+            }
+            RefreshUpdateButton();
+            return 0;
+        }
         case IDC_CHK_AUTOPLAY:
             SetAutoPlay(CtlChecked(g_chkAutoPlay));   // persisted; takes effect on next launch
             return 0;
@@ -4935,7 +5581,9 @@ static LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
         }
         return 0;
     }
-    case WM_CLOSE:   DestroyWindow(hWnd); return 0;
+    case WM_CLOSE:
+        if (!OkToLeaveUpdate(hWnd)) return 0;
+        DestroyWindow(hWnd); return 0;
     case WM_DESTROY: PostQuitMessage(0);  return 0;
     }
     return DefWindowProcW(hWnd, msg, wParam, lParam);
@@ -4944,6 +5592,37 @@ static LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     g_inst = hInst;
     g_dir = ModuleDir();
+
+#ifdef MCTDE_TEST_MANIFEST   // test builds only: "--test-update-mctde" runs the mctde update with no
+    // window at all (nothing to take focus from a running game) and writes how it went to
+    // mctde_test_result.txt beside the exe.
+    if (wcsstr(GetCommandLineW(), L"--test-update-mctde")) {
+        std::wstring err;
+        const DWORD t0 = GetTickCount();
+        const bool ok = UpdateMctde(nullptr, err);
+        std::ofstream r(PathIn(L"mctde_test_result.txt").c_str(), std::ios::trunc);
+        std::string e; for (wchar_t c : err) e += (c < 128 ? (char)c : '?');
+        r << (ok ? "OK" : "FAILED") << " in " << (GetTickCount() - t0) / 1000 << "s, last percent " << (long)g_updatePct
+          << ", installed now " << MctdeInstalledVersion() << "\n" << e << "\n";
+        return ok ? 0 : 1;
+    }
+    // "--test-needs" writes what the launcher takes to be installed and out of date, same file.
+    if (wcsstr(GetCommandLineW(), L"--test-needs")) {
+        std::string manifest;
+        if (FetchLatestManifest(manifest)) {
+            g_latestLink = ParseKv(manifest, "mctde-link");
+            g_latestLauncher = ParseKv(manifest, "mctde-launcher");
+            g_latestMctde = ParseKv(manifest, "mctde");
+        }
+        bool own = false;
+        const std::string shown = MctdeInstalledVersion(&own);
+        const UpdateNeeds n = CurrentNeeds();
+        std::ofstream r(PathIn(L"mctde_test_result.txt").c_str(), std::ios::trunc);
+        r << "shows 'mctde " << shown << "' own=" << own << " | out of date: link=" << n.link << " launcher=" << n.launcher
+          << " mctde=" << n.mctde << " | mctde from this launcher's link=" << n.mctdeHere << "\n";
+        return 0;
+    }
+#endif
 
     // Regenerate a full, documented mctde-link.ini if it's missing, BEFORE anything reads or
     // writes a key (a key-at-a-time write would otherwise leave a bare-bones file).
@@ -5029,6 +5708,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     if (g_iniWasReset)
         MessageBoxW(hWnd, L"This update reset your settings to new defaults.",
                     L"Settings reset", MB_OK | MB_ICONINFORMATION);
+
+    // First launch since the launcher or mctde-Link was updated: show what changed. Before the
+    // Auto-Play countdown, so it only starts once the Changelog is closed.
+    ShowChangelogIfUpdated(hWnd);
 
     StartAutoPlay(hWnd);   // if Auto-Play is on, begin the 5s countdown (any input cancels it)
 

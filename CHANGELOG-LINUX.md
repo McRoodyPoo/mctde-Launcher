@@ -1,5 +1,9 @@
 # mctde-Launcher for Linux Changelog
 
+## v0.7.3
+
+- No Linux changes: this release changes the Windows launcher's update button and version line (one shared version).
+
 ## v0.7.2
 
 - PLAY and DSCM work when PTDE isn't in your Steam library. Before, both quit at once with "closed right after starting (exit code 1)" unless Steam had already made a Proton prefix for PTDE.

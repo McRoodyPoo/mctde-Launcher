@@ -65,6 +65,21 @@ run on. To release: bump the three version constants, build `bin/mctde_launcher.
 which writes `dist/v<version>/` and prints the remaining steps. The root `latest.txt` is only for Linux
 launchers older than 0.6.0, which read it from the `linux` branch; the script regenerates it.
 
+**When a new mctde comes out.** The Windows launcher's Update button downloads mctde from the
+project's R2 bucket, the same file mctde-Installer installs. The link and the version it holds are
+written down in both repos and must match:
+
+| Repo | Where |
+|---|---|
+| mctde-Launcher | `MCTDE_MOD_HOST` + `MCTDE_MOD_PATH` and `MCTDE_VERSION`, top of `mctde_launcher.cpp` |
+| mctde-Installer | `MCTDE_MOD_URL` and `MCTDE_MOD_VERSION`, top of `src/Installer.cpp` |
+
+Most recent link: `https://pub-a585848bebaf4be2a03b1c1051f1ba79.r2.dev/mctde-0.88.zip` (mctde 0.88).
+Upload the new zip, change the link and version in both, release both, and only then bump `mctde=`
+in mctde-Link's `latest.txt`: that line is what makes launchers offer the update. Both programs
+write the installed version to `mctde-version.txt` next to the game exe; a copy with `dev` in that
+file is never offered an mctde update.
+
 Build with `./build_linux.sh` (C++17 compiler; the window also needs Qt 6 base dev files /
 `qmake6`). Output: `bin/mctde-launcher` and `bin/mctde-launcher-cli`. `core/` holds the install
 logic ported from the Windows launcher, so both behave the same on the same folder. Player-facing
