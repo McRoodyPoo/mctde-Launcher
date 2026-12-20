@@ -915,7 +915,7 @@ PaddingX=5
 PaddingY=97
 UseDsFont=1
 RefreshMs=1000
-HideLocal=0
+HideLocal=1
 ForceTopmost=0
 ; --- Master on/off hotkey ---
 ; Show/hide the whole overlay. Fires only while the game window is focused.
