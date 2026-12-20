@@ -18,6 +18,7 @@ on:
       - '*.png'
       - 'CHANGELOG-LINUX.md'
       - 'mctde-Link.CHANGELOG.md'
+      - 'mctde-Installer.CHANGELOG.md'
       - '.github/workflows/build-linux.yml'
   pull_request:
   workflow_dispatch:

@@ -556,8 +556,9 @@ private:
             if (f.open(QIODevice::ReadOnly)) tb->setMarkdown(QString::fromUtf8(f.readAll()));
             tabs->addTab(tb, title);
         };
-        addTab(":/CHANGELOG-LINUX.md", "Launcher");   // this (Linux) launcher's own history
+        addTab(":/CHANGELOG-LINUX.md", "mctde-Launcher");   // this (Linux) launcher's own history
         addTab(":/mctde-Link.CHANGELOG.md", "mctde-Link");
+        addTab(":/mctde-Installer.CHANGELOG.md", "mctde-Installer");
         auto* box = new QDialogButtonBox(QDialogButtonBox::Close, &dlg);
         connect(box, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
         auto* lay = new QVBoxLayout(&dlg);
