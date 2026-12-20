@@ -51,7 +51,7 @@
 
 // This launcher's own version, shared with the Linux launcher (linux/version.h). Bump both on each
 // launcher release and keep latest.txt's mctde-launcher= line in sync, or self-update can loop.
-static const char* LAUNCHER_VERSION = "0.7.4";   // == core/install.cpp == linux/version.h
+static const char* LAUNCHER_VERSION = "0.7.5";   // == core/install.cpp == linux/version.h
 
 // ---- mctde itself (the game-data mod): where the Update button downloads it from.
 //

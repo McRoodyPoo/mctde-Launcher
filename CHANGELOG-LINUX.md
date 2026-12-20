@@ -1,5 +1,10 @@
 # mctde-Launcher for Linux Changelog
 
+## v0.7.5
+
+- New installs hide your own row in the overlay.
+- Settings > mctde > "Hide your own row" shows it again.
+
 ## v0.7.4
 
 - With Auto-Update off, PLAY no longer waits for the update check to finish.

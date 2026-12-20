@@ -1,5 +1,10 @@
 # mctde-Launcher Changelog
 
+## v0.7.5
+
+- New installs hide your own row in the overlay.
+- Settings > mctde > "Hide your own row" shows it again.
+
 ## v0.7.4
 
 - With Auto-Update on, PLAY waits until the launcher and mctde-Link are up to date. Before, you could start the game while an update was still downloading.
