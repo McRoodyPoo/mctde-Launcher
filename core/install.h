@@ -45,7 +45,7 @@ public:
     void SetAaOptIn(bool on) const;
     bool DarkMode() const;
     void SetDarkMode(bool on) const;
-    bool AutoUpdate() const;             // default on
+    bool AutoUpdate() const;             // default off; stays on for whoever had it on
     void SetAutoUpdate(bool on) const;
     bool AutoPlay() const;               // [Launcher] AutoPlay, default off
     void SetAutoPlay(bool on) const;

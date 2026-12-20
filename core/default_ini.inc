@@ -19,10 +19,10 @@ ConfigVersion=0.5.4
 RequireLauncher=1
 
 ; Auto-Update: 1 = on launch, silently self-update the launcher and mctde-Link to the latest GitHub
-; release when a newer one exists (the launcher relaunches itself after updating); 0 = off. Default
-; is 1; untick "Auto-Update" on the launcher to turn it off. A missing core d3d9.dll is always
-; re-fetched regardless of this setting.
-AutoUpdate=1
+; release when a newer one exists (the launcher relaunches itself after updating); 0 = off (default):
+; the launcher then shows what is out of date and an Update button instead. Tick "Auto-Update" on
+; the launcher to turn it on. A missing core d3d9.dll is always re-fetched regardless of this setting.
+AutoUpdate=0
 
 ; Auto-Play: 1 = on launch, count down from 5 and then start the game automatically (any key,
 ; click, or controller button cancels the countdown so you can still configure). 0 = off (default).

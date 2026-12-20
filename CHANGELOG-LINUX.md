@@ -2,7 +2,8 @@
 
 ## v0.7.3
 
-- No Linux changes: this release changes the Windows launcher's update button and version line (one shared version).
+- Auto-Update is now off for new installs. If you already have it on, it stays on.
+- The Windows launcher's new Update button and version line are not in the Linux launcher yet (one shared version).
 
 ## v0.7.2
 

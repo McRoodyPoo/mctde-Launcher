@@ -60,7 +60,7 @@ bool Install::AaOptIn() const        { return GetInt("Launcher", "AllowAA", 0) !
 void Install::SetAaOptIn(bool on) const { Set("Launcher", "AllowAA", on ? "1" : "0"); }
 bool Install::DarkMode() const       { return GetInt("Launcher", "DarkMode", 0) != 0; }
 void Install::SetDarkMode(bool on) const { Set("Launcher", "DarkMode", on ? "1" : "0"); }
-bool Install::AutoUpdate() const     { return GetInt("Launcher", "AutoUpdate", 1) != 0; }
+bool Install::AutoUpdate() const     { return GetInt("Launcher", "AutoUpdate", 0) != 0; }
 void Install::SetAutoUpdate(bool on) const { Set("Launcher", "AutoUpdate", on ? "1" : "0"); }
 bool Install::AutoPlay() const       { return GetInt("Launcher", "AutoPlay", 0) != 0; }
 void Install::SetAutoPlay(bool on) const { Set("Launcher", "AutoPlay", on ? "1" : "0"); }
@@ -82,7 +82,10 @@ bool Install::EnsureIniSeeded() const {
         return false;
     }
     if (Get("Launcher", "ConfigVersion", "") != INI_CONFIG_VERSION) {
+        // Auto-Update is off by default, but someone who had it on keeps it on across the reset.
+        const bool hadAutoUpdate = Get("Launcher", "AutoUpdate", "") == "1";
         plat::WriteText(ini, kDefaultIni);
+        if (hadAutoUpdate) SetAutoUpdate(true);
         return true;
     }
     return false;

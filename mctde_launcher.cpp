@@ -772,10 +772,10 @@ ConfigVersion=0.5.4
 RequireLauncher=1
 
 ; Auto-Update: 1 = on launch, silently self-update the launcher and mctde-Link to the latest GitHub
-; release when a newer one exists (the launcher relaunches itself after updating); 0 = off. Default
-; is 1; untick "Auto-Update" on the launcher to turn it off. A missing core d3d9.dll is always
-; re-fetched regardless of this setting.
-AutoUpdate=1
+; release when a newer one exists (the launcher relaunches itself after updating); 0 = off (default):
+; the launcher then shows what is out of date and an Update button instead. Tick "Auto-Update" on
+; the launcher to turn it on. A missing core d3d9.dll is always re-fetched regardless of this setting.
+AutoUpdate=0
 
 ; Auto-Play: 1 = on launch, count down from 5 and then start the game automatically (any key,
 ; click, or controller button cancels the countdown so you can still configure). 0 = off (default).
@@ -1027,8 +1027,16 @@ static void EnsureIniSeeded() {
         wchar_t realD3D9[512] = {0}, chainFolder[256] = {0};
         GetPrivateProfileStringW(L"Compatibility", L"RealD3D9Path",   L"", realD3D9,    512, ini.c_str());
         GetPrivateProfileStringW(L"Compatibility", L"ChainloadFolder", L"", chainFolder, 256, ini.c_str());
+        // Auto-Update is off by default, but someone who had it on keeps it on across the reset.
+        wchar_t au[8] = {0};
+        GetPrivateProfileStringW(L"Launcher", L"AutoUpdate", L"", au, 8, ini.c_str());
+        const bool hadAutoUpdate = wcscmp(au, L"1") == 0;
+        // An ini with neither key was never written by a launcher: it is the one that comes with
+        // mctde-Link (a new install), so there is no earlier launcher to have updated from.
+        if (cv[0] == L'\0' && au[0] == L'\0') g_iniFreshSeed = true;
         WriteFileUtf8(ini, kDefaultIni);
         g_iniWasReset = true;
+        if (hadAutoUpdate) WritePrivateProfileStringW(L"Launcher", L"AutoUpdate", L"1", ini.c_str());
         if (realD3D9[0])    WritePrivateProfileStringW(L"Compatibility", L"RealD3D9Path",   realD3D9,    ini.c_str());
         if (chainFolder[0]) WritePrivateProfileStringW(L"Compatibility", L"ChainloadFolder", chainFolder, ini.c_str());
     }
@@ -3889,7 +3897,7 @@ static std::string LinkInstalledVersion() {
 }
 
 static bool AutoUpdateEnabled() {
-    return GetPrivateProfileIntW(L"Launcher", L"AutoUpdate", 1, PathIn(L"mctde-link.ini").c_str()) != 0;
+    return GetPrivateProfileIntW(L"Launcher", L"AutoUpdate", 0, PathIn(L"mctde-link.ini").c_str()) != 0;   // off unless the ini says 1
 }
 static void SetAutoUpdate(bool on) {
     WritePrivateProfileStringW(L"Launcher", L"AutoUpdate", on ? L"1" : L"0", PathIn(L"mctde-link.ini").c_str());
@@ -5608,6 +5616,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     }
     // "--test-needs" writes what the launcher takes to be installed and out of date, same file.
     if (wcsstr(GetCommandLineW(), L"--test-needs")) {
+        EnsureIniSeeded();
+        {
+            std::ofstream s(PathIn(L"mctde_test_ini.txt").c_str(), std::ios::trunc);
+            s << "auto-update=" << AutoUpdateEnabled() << " first-run=" << g_iniFreshSeed << " reset=" << g_iniWasReset << "\n";
+        }
         std::string manifest;
         if (FetchLatestManifest(manifest)) {
             g_latestLink = ParseKv(manifest, "mctde-link");

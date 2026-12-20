@@ -3,6 +3,7 @@
 ## v0.7.3
 
 - The version line also shows mctde. An out-of-date entry gets a "!" and becomes a link: to the source on GitHub, or for mctde to its NexusMods page.
+- Auto-Update is now off for new installs. If you already have it on, it stays on.
 - With Auto-Update off, the toggle turns into an "Update Link" / "Update Launcher" / "Update mctde" button ("Update All" for more than one) when something is out of date.
 - "Update mctde" downloads the new mctde and installs it for you, after asking. Your DSFix settings and key bindings are kept.
 - The Changelog opens by itself the first time you start the launcher after it or mctde-Link was updated.

@@ -76,7 +76,7 @@ countdown if the game is already running. Off by default (`[Launcher] AutoPlay` 
 
 ## Updates
 
-With **Auto-Update** ticked (the default), the launcher checks for updates each time it opens:
+With **Auto-Update** ticked (it is off by default), the launcher updates itself each time it opens:
 
 - **mctde-Link** (`d3d9.dll`) is updated from mctde-Link's latest release, the same as on Windows.
   A missing `d3d9.dll` is always re-downloaded.
